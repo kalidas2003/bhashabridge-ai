@@ -1,0 +1,1451 @@
+// ============================================================================
+// BHASHABRIDGE AI — PLAY STORE–STYLE LIVE CALL TRANSLATOR APP (SINGLE FILE)
+// ----------------------------------------------------------------------------
+// 100% Free • Zero npm dependencies • Sender / Receiver + WhatsApp Share
+// PWA Installable Mobile App (Manifest + Icon + Service Worker included!)
+//
+// Run:    node server.js
+// Open:   http://localhost:3000  (or deploy free on Render.com for HTTPS)
+// ============================================================================
+
+const http = require("http");
+const https = require("https");
+const os = require("os");
+const crypto = require("crypto");
+const { URL } = require("url");
+
+const PORT = process.env.PORT || 3000;
+const rooms = new Map();
+
+const LANG_NAMES = {
+  auto: "Auto-Detect",
+  ta: "Tamil (தமிழ்)",
+  hi: "Hindi (हिन्दी)",
+  en: "English",
+  te: "Telugu (తెలుగు)",
+  ml: "Malayalam (മലയാളം)",
+  kn: "Kannada (ಕನ್ನಡ)",
+  bn: "Bengali (বাংলা)",
+  mr: "Marathi (मराठी)",
+  gu: "Gujarati (ગુજરાતી)",
+  pa: "Punjabi (ਪੰਜਾਬੀ)",
+  ur: "Urdu (اردو)",
+  si: "Sinhala (සිංහල)",
+  ar: "Arabic (العربية)",
+  fr: "French (Français)",
+  es: "Spanish (Español)",
+  de: "German (Deutsch)",
+  it: "Italian (Italiano)",
+  pt: "Portuguese (Português)",
+  ru: "Russian (Русский)",
+  ja: "Japanese (日本語)",
+  ko: "Korean (한국어)",
+  "zh-CN": "Chinese (中文)",
+  zh: "Chinese (中文)",
+  th: "Thai (ไทย)",
+  vi: "Vietnamese (Tiếng Việt)",
+  id: "Indonesian (Bahasa)",
+  tr: "Turkish (Türkçe)",
+  ms: "Malay (Bahasa Melayu)",
+  ne: "Nepali (नेपाली)",
+};
+
+function getLangName(code) {
+  if (!code) return "Unknown";
+  if (LANG_NAMES[code]) return LANG_NAMES[code];
+  const base = code.split("-")[0];
+  return LANG_NAMES[base] || code.toUpperCase();
+}
+
+function getRoom(roomId) {
+  if (!rooms.has(roomId)) rooms.set(roomId, new Map());
+  return rooms.get(roomId);
+}
+
+function cleanupRoom(roomId) {
+  const room = rooms.get(roomId);
+  if (room && room.size === 0) rooms.delete(roomId);
+}
+
+function getParticipants(roomId) {
+  const room = rooms.get(roomId);
+  if (!room) return [];
+  return Array.from(room.values()).map((c) => ({
+    id: c.id,
+    name: c.name,
+    role: c.role,
+    targetLang: c.targetLang,
+    targetLangName: getLangName(c.targetLang),
+  }));
+}
+
+function sendSSE(res, event, data) {
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch {}
+}
+
+function broadcastRoom(roomId, event, data, excludeId = null) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  for (const [id, client] of room.entries()) {
+    if (excludeId && id === excludeId) continue;
+    sendSSE(client.res, event, data);
+  }
+}
+
+function httpsGetBuffer(urlStr, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      urlStr,
+      {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          ...headers,
+        },
+        timeout: 10000,
+      },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          return httpsGetBuffer(res.headers.location, headers).then(resolve).catch(reject);
+        }
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
+        });
+      }
+    );
+    req.on("error", reject);
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("Request timeout"));
+    });
+  });
+}
+
+async function translateAuto(text, targetLang) {
+  const cleanText = String(text || "").trim();
+  if (!cleanText) {
+    return { translated: "", detectedLang: "unknown", detectedLangName: "Unknown" };
+  }
+
+  // Primary: Free Google Translate gtx endpoint with auto language detection
+  try {
+    const url =
+      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
+      encodeURIComponent(targetLang) +
+      "&dt=t&q=" +
+      encodeURIComponent(cleanText);
+    const resp = await httpsGetBuffer(url);
+    if (resp.status === 200) {
+      const json = JSON.parse(resp.body.toString("utf8"));
+      const translated = Array.isArray(json[0])
+        ? json[0].map((part) => (part && part[0] ? part[0] : "")).join("")
+        : cleanText;
+      const detectedLang = (typeof json[2] === "string" && json[2]) || "auto";
+      return {
+        translated,
+        detectedLang,
+        detectedLangName: getLangName(detectedLang),
+        engine: "google-free",
+      };
+    }
+  } catch {}
+
+  // Fallback: Free MyMemory API
+  try {
+    const url =
+      "https://api.mymemory.translated.net/get?q=" +
+      encodeURIComponent(cleanText) +
+      "&langpair=" +
+      encodeURIComponent(`autodetect|${targetLang}`);
+    const resp = await httpsGetBuffer(url);
+    if (resp.status === 200) {
+      const json = JSON.parse(resp.body.toString("utf8"));
+      const translated =
+        (json && json.responseData && json.responseData.translatedText) || cleanText;
+      const detectedLang =
+        (json && json.responseData && json.responseData.detectedLanguage) || "auto";
+      return {
+        translated,
+        detectedLang,
+        detectedLangName: getLangName(detectedLang),
+        engine: "mymemory-free",
+      };
+    }
+  } catch {}
+
+  return {
+    translated: cleanText,
+    detectedLang: "unknown",
+    detectedLangName: "Unknown",
+    engine: "fallback-original",
+  };
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+      if (raw.length > 1e6) {
+        req.destroy();
+        reject(new Error("Payload too large"));
+      }
+    });
+    req.on("end", () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error("Invalid JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(obj));
+}
+
+function splitTtsChunks(text, maxLen = 180) {
+  const words = text.trim().split(/\s+/);
+  const chunks = [];
+  let current = "";
+  for (const w of words) {
+    if ((current + " " + w).trim().length <= maxLen) {
+      current = (current + " " + w).trim();
+    } else {
+      if (current) chunks.push(current);
+      current = w.length > maxLen ? w.slice(0, maxLen) : w;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.slice(0, 6);
+}
+
+function getLocalIPs() {
+  const nets = os.networkInterfaces();
+  const ips = [];
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === "IPv4" && !net.internal) ips.push(net.address);
+    }
+  }
+  return ips;
+}
+
+// ============================================================================
+// PWA ASSETS (Play Store–style Installable App)
+// ============================================================================
+const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="50%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <circle cx="256" cy="240" r="128" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="22"/>
+  <ellipse cx="256" cy="240" rx="58" ry="128" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="18"/>
+  <line x1="128" y1="240" x2="384" y2="240" stroke="rgba(255,255,255,0.85)" stroke-width="18"/>
+  <path d="M168 398 L226 364 L344 364 Q388 364 388 398 Q388 432 344 432 L168 432 Q124 432 124 398 Z" fill="rgba(255,255,255,0.94)"/>
+  <text x="256" y="410" text-anchor="middle" font-family="sans-serif" font-size="38" font-weight="800" fill="#4f46e5">A ⇄ அ</text>
+</svg>`;
+
+const MANIFEST_JSON = JSON.stringify({
+  name: "BhashaBridge AI — Live Call Translator",
+  short_name: "BhashaBridge",
+  description: "Free real-time two-way AI voice translator with Sender/Receiver WhatsApp share.",
+  start_url: "/",
+  display: "standalone",
+  orientation: "portrait",
+  background_color: "#0b0f19",
+  theme_color: "#6366f1",
+  icons: [
+    { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" }
+  ],
+});
+
+const SW_JS = `
+self.addEventListener('install', (e) => { self.skipWaiting(); });
+self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET' || e.request.url.includes('/api/')) return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});
+`;
+
+// ============================================================================
+// HTTP SERVER ROUTES
+// ============================================================================
+const server = http.createServer(async (req, res) => {
+  const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const pathname = parsed.pathname;
+
+  if (req.method === "GET" && pathname === "/manifest.json") {
+    res.writeHead(200, { "Content-Type": "application/manifest+json; charset=utf-8" });
+    return res.end(MANIFEST_JSON);
+  }
+  if (req.method === "GET" && pathname === "/icon.svg") {
+    res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" });
+    return res.end(APP_ICON_SVG);
+  }
+  if (req.method === "GET" && pathname === "/sw.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+    return res.end(SW_JS);
+  }
+  if (req.method === "GET" && pathname === "/api/health") {
+    return sendJson(res, 200, { ok: true, rooms: rooms.size });
+  }
+
+  // Real-time SSE room stream
+  if (req.method === "GET" && pathname === "/api/events") {
+    const roomId = (parsed.searchParams.get("room") || "1234").trim().toUpperCase().slice(0, 24);
+    const clientId =
+      (parsed.searchParams.get("clientId") || "").trim() ||
+      crypto.randomBytes(6).toString("hex");
+    const name = (parsed.searchParams.get("name") || "Caller").trim().slice(0, 32);
+    const role = (parsed.searchParams.get("role") || "sender").trim().slice(0, 16);
+    const targetLang = (parsed.searchParams.get("targetLang") || "ta").trim();
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+
+    const room = getRoom(roomId);
+    room.set(clientId, { id: clientId, name, role, targetLang, res });
+
+    sendSSE(res, "joined", {
+      clientId,
+      roomId,
+      name,
+      role,
+      targetLang,
+      participants: getParticipants(roomId),
+    });
+
+    broadcastRoom(
+      roomId,
+      "participants",
+      { participants: getParticipants(roomId), joined: { id: clientId, name, role, targetLang } },
+      clientId
+    );
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(heartbeat);
+      }
+    }, 20000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      const r = rooms.get(roomId);
+      if (r) {
+        r.delete(clientId);
+        broadcastRoom(roomId, "participants", {
+          participants: getParticipants(roomId),
+          left: { id: clientId, name },
+        });
+        cleanupRoom(roomId);
+      }
+    });
+    return;
+  }
+
+  // Live language switch during call
+  if (req.method === "POST" && pathname === "/api/update-lang") {
+    try {
+      const body = await readJsonBody(req);
+      const roomId = String(body.roomId || "").trim().toUpperCase();
+      const clientId = String(body.clientId || "").trim();
+      const targetLang = String(body.targetLang || "ta").trim();
+      const room = rooms.get(roomId);
+      if (room && room.has(clientId)) {
+        room.get(clientId).targetLang = targetLang;
+        broadcastRoom(roomId, "participants", { participants: getParticipants(roomId) });
+      }
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  // AI Translation Bridge: Auto-detects sender's language & delivers in receiver's language
+  if (req.method === "POST" && pathname === "/api/speak") {
+    try {
+      const body = await readJsonBody(req);
+      const roomId = String(body.roomId || "").trim().toUpperCase();
+      const senderId = String(body.clientId || "").trim();
+      const senderName = String(body.name || "Caller").trim().slice(0, 32);
+      const text = String(body.text || "").trim();
+
+      if (!roomId || !text) {
+        return sendJson(res, 400, { ok: false, error: "roomId and text are required" });
+      }
+      const room = rooms.get(roomId);
+      if (!room || room.size === 0) {
+        return sendJson(res, 404, { ok: false, error: "Room not found" });
+      }
+
+      const msgId = crypto.randomBytes(6).toString("hex");
+      const timestamp = Date.now();
+      const cache = new Map();
+      let detectedLang = "auto";
+      let detectedLangName = "Auto-Detect";
+
+      const receivers = Array.from(room.values()).filter((c) => c.id !== senderId);
+      for (const receiver of receivers) {
+        const tl = receiver.targetLang || "ta";
+        if (!cache.has(tl)) {
+          const r = await translateAuto(text, tl);
+          cache.set(tl, r);
+          if (detectedLang === "auto" && r.detectedLang) {
+            detectedLang = r.detectedLang;
+            detectedLangName = r.detectedLangName;
+          }
+        }
+        const tr = cache.get(tl);
+        sendSSE(receiver.res, "message", {
+          id: msgId,
+          role: "incoming",
+          senderId,
+          senderName,
+          originalText: text,
+          translatedText: tr.translated,
+          detectedLang: tr.detectedLang,
+          detectedLangName: tr.detectedLangName,
+          targetLang: tl,
+          targetLangName: getLangName(tl),
+          engine: tr.engine,
+          timestamp,
+        });
+      }
+
+      let selfResult = null;
+      const senderClient = room.get(senderId);
+      if (receivers.length === 0 && senderClient) {
+        selfResult = await translateAuto(text, senderClient.targetLang || "en");
+        detectedLang = selfResult.detectedLang;
+        detectedLangName = selfResult.detectedLangName;
+      }
+
+      if (senderClient) {
+        sendSSE(senderClient.res, "message", {
+          id: msgId,
+          role: "outgoing",
+          senderId,
+          senderName,
+          originalText: text,
+          translatedText: selfResult ? selfResult.translated : null,
+          detectedLang,
+          detectedLangName,
+          targetLang: selfResult ? senderClient.targetLang : null,
+          targetLangName: selfResult ? getLangName(senderClient.targetLang) : null,
+          deliveredCount: receivers.length,
+          timestamp,
+        });
+      }
+
+      return sendJson(res, 200, { ok: true, msgId, detectedLang, detectedLangName, deliveredCount: receivers.length });
+    } catch (e) {
+      return sendJson(res, 500, { ok: false, error: e.message });
+    }
+  }
+
+  // Optional WebRTC signaling for direct audio
+  if (req.method === "POST" && pathname === "/api/signal") {
+    try {
+      const body = await readJsonBody(req);
+      const roomId = String(body.roomId || "").trim().toUpperCase();
+      const senderId = String(body.clientId || "").trim();
+      const targetId = body.targetId ? String(body.targetId).trim() : null;
+      const room = rooms.get(roomId);
+      if (!room) return sendJson(res, 404, { ok: false, error: "Room not found" });
+      if (targetId && room.has(targetId)) {
+        sendSSE(room.get(targetId).res, "signal", { from: senderId, signal: body.signal });
+      } else {
+        broadcastRoom(roomId, "signal", { from: senderId, signal: body.signal }, senderId);
+      }
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  // Free TTS Voice Proxy (plays crisp Tamil/Hindi/all languages)
+  if (req.method === "GET" && pathname === "/api/tts") {
+    const text = (parsed.searchParams.get("text") || "").trim();
+    const lang = (parsed.searchParams.get("lang") || "en").trim();
+    if (!text) {
+      res.writeHead(400);
+      return res.end("Missing text");
+    }
+    try {
+      const chunks = splitTtsChunks(text, 180);
+      const audioParts = [];
+      for (const chunk of chunks) {
+        const ttsUrl =
+          "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=" +
+          encodeURIComponent(lang) +
+          "&q=" +
+          encodeURIComponent(chunk);
+        const resp = await httpsGetBuffer(ttsUrl, { Referer: "https://translate.google.com/" });
+        if (resp.status === 200 && resp.body.length > 0) audioParts.push(resp.body);
+      }
+      if (audioParts.length > 0) {
+        const merged = Buffer.concat(audioParts);
+        res.writeHead(200, {
+          "Content-Type": "audio/mpeg",
+          "Content-Length": merged.length,
+          "Cache-Control": "no-store",
+        });
+        return res.end(merged);
+      }
+      res.writeHead(502);
+      return res.end("TTS unavailable");
+    } catch {
+      res.writeHead(502);
+      return res.end("TTS error");
+    }
+  }
+
+  // Main App UI
+  if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(HTML_PAGE);
+  }
+
+  res.writeHead(404);
+  res.end("Not found");
+});
+
+// ============================================================================
+// PLAY STORE–STYLE MOBILE APP UI (HOME -> SENDER / RECEIVER -> LIVE CALL)
+// ============================================================================
+const HTML_PAGE = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#6366f1" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<link rel="manifest" href="/manifest.json" />
+<link rel="icon" href="/icon.svg" type="image/svg+xml" />
+<title>BhashaBridge AI — Live Call Translator</title>
+<style>
+  :root {
+    --bg: #080c17;
+    --card: #121a2d;
+    --card-2: #19233c;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --primary: #6366f1;
+    --cyan: #06b6d4;
+    --green: #10b981;
+    --wa: #22c55e;
+    --red: #ef4444;
+    --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif;
+    background: radial-gradient(circle at top, #1e1b4b 0%, var(--bg) 52%);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+  }
+  .phone-shell {
+    width: 100%;
+    max-width: 520px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 16px 14px 20px;
+    gap: 14px;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 4px;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .app-icon {
+    width: 44px; height: 44px; border-radius: 13px;
+    background: linear-gradient(135deg, #6366f1, #06b6d4);
+    display: grid; place-items: center; font-size: 20px;
+    box-shadow: 0 6px 20px rgba(99, 102, 241, 0.45);
+  }
+  .brand h1 { font-size: 1.12rem; font-weight: 800; letter-spacing: -0.2px; }
+  .brand p { font-size: 0.72rem; color: var(--muted); }
+  .install-btn {
+    border: 1px solid rgba(99,102,241,0.5);
+    background: rgba(99,102,241,0.18);
+    color: #c7d2fe; font-size: 0.75rem; font-weight: 700;
+    padding: 7px 11px; border-radius: 999px; cursor: pointer;
+  }
+  .hidden { display: none !important; }
+
+  /* HOME SCREEN */
+  .hero {
+    text-align: center;
+    padding: 18px 12px 6px;
+  }
+  .hero h2 { font-size: 1.48rem; font-weight: 800; line-height: 1.25; }
+  .hero p { font-size: 0.86rem; color: var(--muted); margin-top: 8px; line-height: 1.45; }
+
+  .role-grid {
+    display: flex; flex-direction: column; gap: 14px; margin-top: 8px;
+  }
+  .role-card {
+    background: linear-gradient(145deg, var(--card), var(--card-2));
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 20px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text);
+    transition: transform 0.12s ease, border-color 0.2s ease;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  }
+  .role-card:active { transform: scale(0.98); }
+  .role-card.sender:hover { border-color: #6366f1; }
+  .role-card.receiver:hover { border-color: #10b981; }
+  .role-badge {
+    width: 58px; height: 58px; border-radius: 17px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 27px;
+  }
+  .sender .role-badge { background: linear-gradient(135deg, #6366f1, #3b82f6); }
+  .receiver .role-badge { background: linear-gradient(135deg, #10b981, #06b6d4); }
+  .role-card h3 { font-size: 1.15rem; font-weight: 800; }
+  .role-card p { font-size: 0.8rem; color: var(--muted); margin-top: 4px; line-height: 1.38; }
+  .arrow { margin-left: auto; font-size: 1.3rem; color: var(--muted); }
+
+  /* PANELS */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  }
+  .panel-head { display: flex; align-items: center; gap: 10px; }
+  .back-btn {
+    width: 36px; height: 36px; border-radius: 11px; border: 1px solid var(--border);
+    background: var(--card-2); color: var(--text); font-size: 1.05rem; cursor: pointer;
+  }
+  .panel-head h2 { font-size: 1.15rem; font-weight: 800; }
+  label { display: block; font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
+  input, select {
+    width: 100%; padding: 12px 13px; border-radius: 13px;
+    border: 1px solid rgba(148,163,184,0.24);
+    background: #0c1324; color: var(--text); font-size: 0.95rem; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--primary); }
+
+  .link-box {
+    background: #0c1324;
+    border: 1px dashed rgba(99,102,241,0.55);
+    border-radius: 14px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .code-big {
+    font-size: 1.45rem; font-weight: 900; letter-spacing: 2px; color: #a5b4fc; text-align: center;
+  }
+  .link-preview {
+    font-size: 0.74rem; color: var(--muted); word-break: break-all; text-align: center;
+  }
+
+  .btn {
+    width: 100%; border: none; border-radius: 14px; padding: 13px 16px;
+    font-size: 0.95rem; font-weight: 700; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    color: white; transition: transform 0.1s ease;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn-primary { background: linear-gradient(135deg, #6366f1, #4f46e5); box-shadow: 0 6px 18px rgba(99,102,241,0.4); }
+  .btn-green { background: linear-gradient(135deg, #10b981, #059669); }
+  .btn-wa { background: linear-gradient(135deg, #22c55e, #16a34a); box-shadow: 0 6px 18px rgba(34,197,94,0.35); }
+  .btn-dark { background: var(--card-2); border: 1px solid var(--border); color: var(--text); }
+  .btn-red { background: linear-gradient(135deg, #ef4444, #dc2626); }
+  .btn-row { display: flex; gap: 10px; }
+
+  /* CALL SCREEN */
+  .call-top {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-radius: 15px;
+    background: linear-gradient(90deg, rgba(99,102,241,0.18), rgba(6,182,212,0.16));
+    border: 1px solid rgba(99,102,241,0.35);
+    gap: 8px;
+  }
+  .status-line { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; font-weight: 700; }
+  .pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--green); animation: pulse 1.4s infinite; }
+  .pulse.idle { background: var(--muted); animation: none; }
+  .pulse.speaking { background: var(--amber); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(16,185,129,0.7); } 70% { box-shadow: 0 0 0 9px rgba(16,185,129,0); } 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); } }
+
+  .roster { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    font-size: 0.72rem; padding: 5px 9px; border-radius: 999px;
+    background: var(--card-2); border: 1px solid var(--border); color: #e2e8f0;
+  }
+  .chip.me { border-color: rgba(99,102,241,0.55); color: #c7d2fe; }
+
+  .feed {
+    height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px;
+    padding: 10px; border-radius: 14px; background: #0a0f1d; border: 1px solid rgba(148,163,184,0.12);
+  }
+  .msg {
+    max-width: 88%; padding: 9px 12px; border-radius: 14px;
+    display: flex; flex-direction: column; gap: 4px; font-size: 0.94rem; line-height: 1.4;
+  }
+  .msg.in { align-self: flex-start; background: #1e293b; border-bottom-left-radius: 4px; }
+  .msg.out { align-self: flex-end; background: #312e81; border-bottom-right-radius: 4px; }
+  .meta { font-size: 0.69rem; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .badge {
+    font-size: 0.65rem; padding: 2px 6px; border-radius: 999px;
+    background: rgba(6,182,212,0.16); color: #67e8f9; border: 1px solid rgba(6,182,212,0.35); font-weight: 700;
+  }
+  .orig { font-size: 0.77rem; color: #cbd5e1; opacity: 0.82; border-top: 1px dashed rgba(148,163,184,0.24); padding-top: 3px; }
+  .interim { font-size: 0.8rem; color: #93c5fd; min-height: 18px; font-style: italic; padding: 0 4px; }
+
+  .mic-fab {
+    width: 100%; border-radius: 16px; padding: 15px; font-size: 1rem; font-weight: 800;
+    border: none; cursor: pointer; color: white;
+    background: linear-gradient(135deg, #6366f1, #06b6d4);
+    box-shadow: 0 8px 24px rgba(99,102,241,0.45);
+  }
+  .mic-fab.on { background: linear-gradient(135deg, #ef4444, #dc2626); box-shadow: 0 8px 24px rgba(239,68,68,0.4); }
+  .lang-mini { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .lang-mini select { padding: 9px 10px; font-size: 0.82rem; }
+  .chk-row { display: flex; justify-content: space-between; font-size: 0.76rem; color: #cbd5e1; gap: 8px; flex-wrap: wrap; }
+  .chk-row label { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-weight: 500; cursor: pointer; }
+  .chk-row input { width: 15px; height: 15px; }
+  .foot-note { text-align: center; font-size: 0.72rem; color: var(--muted); padding-top: 4px; }
+</style>
+</head>
+<body>
+<div class="phone-shell">
+  <div class="topbar">
+    <div class="brand">
+      <div class="app-icon">🌐</div>
+      <div>
+        <h1>BhashaBridge AI</h1>
+        <p>Live Call Translator • All Languages</p>
+      </div>
+    </div>
+    <button id="installBtn" class="install-btn hidden" onclick="installPWA()">📲 Install App</button>
+  </div>
+
+  <!-- 1) HOME SCREEN: SENDER / RECEIVER -->
+  <div id="homeScreen">
+    <div class="hero">
+      <h2>Speak Your Language.<br/>Hear Theirs Live.</h2>
+      <p>Tamil ⇄ Hindi ⇄ English ⇄ Any Language.<br/>100% Free AI Voice Bridge during calls.</p>
+    </div>
+
+    <div class="role-grid">
+      <button class="role-card sender" onclick="openSender()">
+        <div class="role-badge">📤</div>
+        <div>
+          <h3>SENDER</h3>
+          <p>Create a call link &amp; share on WhatsApp. Speak in your language!</p>
+        </div>
+        <span class="arrow">›</span>
+      </button>
+
+      <button class="role-card receiver" onclick="openReceiver()">
+        <div class="role-badge">📥</div>
+        <div>
+          <h3>RECEIVER</h3>
+          <p>Paste WhatsApp link or code, pick your language &amp; start talking!</p>
+        </div>
+        <span class="arrow">›</span>
+      </button>
+    </div>
+
+    <p class="foot-note" style="margin-top:20px;">AI auto-detects spoken language &amp; speaks back in the receiver's chosen language.</p>
+  </div>
+
+  <!-- 2) SENDER SCREEN -->
+  <div id="senderScreen" class="panel hidden">
+    <div class="panel-head">
+      <button class="back-btn" onclick="goHome()">←</button>
+      <h2>📤 Sender Setup</h2>
+    </div>
+
+    <div>
+      <label>Your Name</label>
+      <input id="senderName" type="text" placeholder="e.g. Karthik" />
+    </div>
+
+    <div>
+      <label>Select Your Language (Speak &amp; Hear)</label>
+      <select id="senderLang"></select>
+    </div>
+
+    <div class="link-box">
+      <div class="code-big" id="senderRoomCode">CALL-1000</div>
+      <div class="link-preview" id="senderLinkPreview"></div>
+      <div class="btn-row">
+        <button class="btn btn-wa" onclick="shareWhatsApp()">💬 Share on WhatsApp</button>
+        <button class="btn btn-dark" style="width:auto; padding:12px 16px;" onclick="copySenderLink()">📋 Copy</button>
+      </div>
+    </div>
+
+    <button class="btn btn-primary" onclick="startAsSender()">📞 Start Live AI Call</button>
+    <button class="btn btn-dark" style="padding:9px; font-size:0.8rem;" onclick="regenerateRoom()">🔄 Generate New Code</button>
+  </div>
+
+  <!-- 3) RECEIVER SCREEN -->
+  <div id="receiverScreen" class="panel hidden">
+    <div class="panel-head">
+      <button class="back-btn" onclick="goHome()">←</button>
+      <h2>📥 Receiver Setup</h2>
+    </div>
+
+    <div>
+      <label>Paste WhatsApp Link OR Room Code</label>
+      <input id="receiverInput" type="text" placeholder="Paste link or e.g. CALL-4821" />
+    </div>
+
+    <div>
+      <label>Your Name</label>
+      <input id="receiverName" type="text" placeholder="e.g. Rahul" />
+    </div>
+
+    <div>
+      <label>Select Your Language (Speak &amp; Hear)</label>
+      <select id="receiverLang"></select>
+    </div>
+
+    <button class="btn btn-green" onclick="startAsReceiver()">🔗 Join Call &amp; Translate Live</button>
+  </div>
+
+  <!-- 4) ACTIVE LIVE CALL SCREEN -->
+  <div id="callScreen" class="panel hidden">
+    <div class="call-top">
+      <div class="status-line">
+        <div id="aiPulse" class="pulse idle"></div>
+        <span id="aiStatus">Ready</span>
+      </div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <span class="chip" id="roomBadge">Room</span>
+        <button class="btn btn-wa" style="width:auto; padding:6px 10px; font-size:0.74rem; border-radius:10px;" onclick="shareWhatsApp()">WhatsApp</button>
+        <button class="btn btn-red" style="width:auto; padding:6px 10px; font-size:0.74rem; border-radius:10px;" onclick="leaveCall()">End</button>
+      </div>
+    </div>
+
+    <div class="lang-mini">
+      <div>
+        <label>I Speak In</label>
+        <select id="liveSpeakLang" onchange="onLiveSpeakChange()"></select>
+      </div>
+      <div>
+        <label>I Hear In</label>
+        <select id="liveTargetLang" onchange="onLiveTargetChange()"></select>
+      </div>
+    </div>
+
+    <div class="roster" id="rosterBox"></div>
+    <div class="feed" id="feed"></div>
+    <div class="interim" id="interimText"></div>
+
+    <button id="micBtn" class="mic-fab" onclick="toggleMic()">🎤 Tap to Start Speaking</button>
+
+    <div class="chk-row">
+      <label><input type="checkbox" id="autoSpeakChk" checked /> AI Auto-Voice</label>
+      <label><input type="checkbox" id="pauseMicOnSpeak" checked /> Pause Mic While Speaking</label>
+      <label style="color:#fcd34d;" onclick="toggleRawAudio()">🔊 <span id="rawLbl">Raw Voice: OFF</span></label>
+    </div>
+
+    <form class="btn-row" onsubmit="sendTyped(event)">
+      <input id="typeInput" type="text" placeholder="Type in ANY language to test..." />
+      <button class="btn btn-green" style="width:auto; padding:0 18px;" type="submit">Send</button>
+    </form>
+  </div>
+</div>
+
+<audio id="remoteAudio" autoplay playsinline></audio>
+
+<script>
+  const LANGS = [
+    ["ta", "ta-IN", "Tamil (தமிழ்)"],
+    ["hi", "hi-IN", "Hindi (हिन्दी)"],
+    ["en", "en-IN", "English (India)"],
+    ["te", "te-IN", "Telugu (తెలుగు)"],
+    ["ml", "ml-IN", "Malayalam (മലയാളം)"],
+    ["kn", "kn-IN", "Kannada (ಕನ್ನಡ)"],
+    ["bn", "bn-IN", "Bengali (বাংলা)"],
+    ["mr", "mr-IN", "Marathi (मराठी)"],
+    ["gu", "gu-IN", "Gujarati (ગુજરાતી)"],
+    ["pa", "pa-IN", "Punjabi (ਪੰਜਾਬੀ)"],
+    ["ur", "ur-PK", "Urdu (اردو)"],
+    ["si", "si-LK", "Sinhala (සිංහල)"],
+    ["ar", "ar-SA", "Arabic (العربية)"],
+    ["fr", "fr-FR", "French (Français)"],
+    ["es", "es-ES", "Spanish (Español)"],
+    ["de", "de-DE", "German (Deutsch)"],
+    ["it", "it-IT", "Italian (Italiano)"],
+    ["pt", "pt-BR", "Portuguese (Português)"],
+    ["ru", "ru-RU", "Russian (Русский)"],
+    ["ja", "ja-JP", "Japanese (日本語)"],
+    ["ko", "ko-KR", "Korean (한국어)"],
+    ["zh-CN", "zh-CN", "Chinese (中文)"],
+    ["th", "th-TH", "Thai (ไทย)"],
+    ["vi", "vi-VN", "Vietnamese (Tiếng Việt)"],
+    ["id", "id-ID", "Indonesian (Bahasa)"],
+    ["tr", "tr-TR", "Turkish (Türkçe)"],
+    ["ms", "ms-MY", "Malay (Bahasa Melayu)"],
+    ["ne", "ne-NP", "Nepali (नेपाली)"]
+  ];
+
+  function fillLangSelect(id, useSpeechCode, defaultVal) {
+    const sel = document.getElementById(id);
+    sel.innerHTML = "";
+    for (const [tl, sl, label] of LANGS) {
+      const opt = document.createElement("option");
+      opt.value = useSpeechCode ? sl : tl;
+      opt.textContent = label;
+      if (opt.value === defaultVal) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  fillLangSelect("senderLang", false, "ta");
+  fillLangSelect("receiverLang", false, "hi");
+  fillLangSelect("liveSpeakLang", true, "ta-IN");
+  fillLangSelect("liveTargetLang", false, "ta");
+
+  function targetToSpeech(tl) {
+    const found = LANGS.find(([t]) => t === tl);
+    return found ? found[1] : "en-IN";
+  }
+
+  let deferredPrompt = null;
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    document.getElementById("installBtn").classList.remove("hidden");
+  });
+  async function installPWA() {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    await deferredPrompt.userChoice;
+    deferredPrompt = null;
+    document.getElementById("installBtn").classList.add("hidden");
+  }
+
+  let state = {
+    roomId: "",
+    clientId: "",
+    name: "",
+    role: "sender",
+    speakLang: "ta-IN",
+    targetLang: "ta",
+    es: null,
+    recognition: null,
+    micOn: false,
+    aiSpeaking: false,
+    ttsQueue: [],
+    ttsPlaying: false,
+    rawAudioOn: false,
+    pc: null,
+    localStream: null,
+    wakeLock: null,
+  };
+
+  async function requestWakeLock() {
+    try {
+      if ("wakeLock" in navigator && !state.wakeLock) {
+        state.wakeLock = await navigator.wakeLock.request("screen");
+        state.wakeLock.addEventListener("release", () => { state.wakeLock = null; });
+      }
+    } catch {}
+  }
+
+  function releaseWakeLock() {
+    try {
+      if (state.wakeLock) { state.wakeLock.release(); state.wakeLock = null; }
+    } catch {}
+  }
+
+  function showOnly(id) {
+    for (const s of ["homeScreen", "senderScreen", "receiverScreen", "callScreen"]) {
+      document.getElementById(s).classList.toggle("hidden", s !== id);
+    }
+  }
+
+  function goHome() {
+    showOnly("homeScreen");
+  }
+
+  function regenerateRoom() {
+    state.roomId = "CALL-" + Math.floor(1000 + Math.random() * 9000);
+    document.getElementById("senderRoomCode").textContent = state.roomId;
+    document.getElementById("senderLinkPreview").textContent = getShareUrl();
+  }
+
+  function getShareUrl() {
+    return location.origin + "/?room=" + encodeURIComponent(state.roomId);
+  }
+
+  function openSender() {
+    if (!document.getElementById("senderName").value) {
+      document.getElementById("senderName").value = "Sender";
+    }
+    regenerateRoom();
+    showOnly("senderScreen");
+  }
+
+  function openReceiver() {
+    if (!document.getElementById("receiverName").value) {
+      document.getElementById("receiverName").value = "Receiver";
+    }
+    showOnly("receiverScreen");
+  }
+
+  function shareWhatsApp() {
+    const url = getShareUrl();
+    const text = "Join my Live AI Translated Call on BhashaBridge!\\nRoom Code: " + state.roomId + "\\nOpen link: " + url;
+    window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank");
+  }
+
+  function copySenderLink() {
+    const url = getShareUrl();
+    navigator.clipboard?.writeText(url).then(
+      () => alert("Link copied! Paste in WhatsApp:\\n" + url),
+      () => prompt("Copy this link:", url)
+    );
+  }
+
+  function extractRoomCode(input) {
+    const raw = (input || "").trim();
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      const r = u.searchParams.get("room");
+      if (r) return r.trim().toUpperCase();
+    } catch {}
+    const m = raw.match(/room=([A-Za-z0-9_-]+)/i);
+    if (m) return m[1].toUpperCase();
+    return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24);
+  }
+
+  function startAsSender() {
+    const name = document.getElementById("senderName").value.trim() || "Sender";
+    const lang = document.getElementById("senderLang").value;
+    joinRoom({ roomId: state.roomId, name, role: "sender", targetLang: lang });
+  }
+
+  function startAsReceiver() {
+    const raw = document.getElementById("receiverInput").value;
+    const roomId = extractRoomCode(raw);
+    if (!roomId) {
+      alert("Please paste the WhatsApp link or Room Code!");
+      return;
+    }
+    const name = document.getElementById("receiverName").value.trim() || "Receiver";
+    const lang = document.getElementById("receiverLang").value;
+    joinRoom({ roomId, name, role: "receiver", targetLang: lang });
+  }
+
+  // Auto-open Receiver screen if user clicked a WhatsApp link (?room=XXXX)
+  const urlParams = new URLSearchParams(location.search);
+  const invitedRoom = urlParams.get("room");
+  if (invitedRoom) {
+    document.getElementById("receiverInput").value = invitedRoom.toUpperCase();
+    openReceiver();
+  }
+
+  function setAiState(text, mode = "idle") {
+    document.getElementById("aiStatus").textContent = text;
+    document.getElementById("aiPulse").className =
+      "pulse" + (mode === "idle" ? " idle" : mode === "speaking" ? " speaking" : "");
+  }
+
+  function joinRoom({ roomId, name, role, targetLang }) {
+    state.roomId = roomId;
+    state.name = name;
+    state.role = role;
+    state.targetLang = targetLang;
+    state.speakLang = targetToSpeech(targetLang);
+    state.clientId = "c_" + Math.random().toString(36).slice(2, 10);
+
+    document.getElementById("liveSpeakLang").value = state.speakLang;
+    document.getElementById("liveTargetLang").value = state.targetLang;
+    document.getElementById("roomBadge").textContent = roomId;
+
+    const es = new EventSource(
+      "/api/events?room=" + encodeURIComponent(roomId) +
+      "&clientId=" + encodeURIComponent(state.clientId) +
+      "&name=" + encodeURIComponent(name) +
+      "&role=" + encodeURIComponent(role) +
+      "&targetLang=" + encodeURIComponent(targetLang)
+    );
+    state.es = es;
+
+    es.addEventListener("joined", (e) => {
+      const d = JSON.parse(e.data);
+      showOnly("callScreen");
+      requestWakeLock();
+      setAiState("Connected • Tap Mic", "idle");
+      renderRoster(d.participants);
+      addNote("Connected to " + roomId + ". Tap mic and speak in your language!");
+    });
+
+    es.addEventListener("participants", (e) => {
+      const d = JSON.parse(e.data);
+      renderRoster(d.participants);
+      if (d.joined) addNote(d.joined.name + " joined the call.");
+      if (d.left) addNote(d.left.name + " left the call.");
+    });
+
+    es.addEventListener("message", (e) => {
+      const msg = JSON.parse(e.data);
+      renderMessage(msg);
+      if (msg.role === "incoming" && document.getElementById("autoSpeakChk").checked) {
+        enqueueTTS(msg.translatedText, msg.targetLang);
+      }
+      if (msg.role === "outgoing" && msg.translatedText && document.getElementById("autoSpeakChk").checked) {
+        enqueueTTS(msg.translatedText, msg.targetLang);
+      }
+    });
+
+    es.addEventListener("signal", (e) => handleWebRTCSignal(JSON.parse(e.data)));
+    es.onerror = () => setAiState("Reconnecting...", "idle");
+  }
+
+  function leaveCall() {
+    stopMic();
+    stopRawAudio();
+    releaseWakeLock();
+    if (state.es) { state.es.close(); state.es = null; }
+    state.ttsQueue = [];
+    document.getElementById("feed").innerHTML = "";
+    goHome();
+  }
+
+  function renderRoster(list) {
+    const box = document.getElementById("rosterBox");
+    box.innerHTML = "";
+    for (const p of list || []) {
+      const el = document.createElement("div");
+      el.className = "chip" + (p.id === state.clientId ? " me" : "");
+      el.textContent = (p.id === state.clientId ? "You" : p.name) + ": " + p.targetLangName;
+      box.appendChild(el);
+    }
+  }
+
+  function addNote(text) {
+    const feed = document.getElementById("feed");
+    const el = document.createElement("div");
+    el.style.cssText = "text-align:center; font-size:0.72rem; color:#94a3b8; padding:4px 0;";
+    el.textContent = text;
+    feed.appendChild(el);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function renderMessage(msg) {
+    const feed = document.getElementById("feed");
+    const div = document.createElement("div");
+    div.className = "msg " + (msg.role === "incoming" ? "in" : "out");
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.innerHTML = "<b>" + escapeHtml(msg.role === "incoming" ? msg.senderName : "You") + "</b>";
+
+    if (msg.detectedLangName) {
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = msg.role === "incoming"
+        ? msg.detectedLangName + " → " + msg.targetLangName
+        : "Detected: " + msg.detectedLangName;
+      meta.appendChild(b);
+    }
+
+    const main = document.createElement("div");
+    main.textContent = msg.role === "incoming" ? msg.translatedText : msg.originalText;
+    div.appendChild(meta);
+    div.appendChild(main);
+
+    if (msg.role === "incoming" && msg.originalText && msg.originalText !== msg.translatedText) {
+      const o = document.createElement("div");
+      o.className = "orig";
+      o.textContent = "Original: " + msg.originalText;
+      div.appendChild(o);
+    } else if (msg.role === "outgoing" && msg.translatedText) {
+      const o = document.createElement("div");
+      o.className = "orig";
+      o.textContent = "AI (" + msg.targetLangName + "): " + msg.translatedText;
+      div.appendChild(o);
+    }
+
+    feed.appendChild(div);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function onLiveSpeakChange() {
+    state.speakLang = document.getElementById("liveSpeakLang").value;
+    if (state.micOn) { stopMic(); setTimeout(startMic, 150); }
+  }
+
+  async function onLiveTargetChange() {
+    state.targetLang = document.getElementById("liveTargetLang").value;
+    await fetch("/api/update-lang", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: state.roomId, clientId: state.clientId, targetLang: state.targetLang }),
+    });
+  }
+
+  async function sendSpokenText(text) {
+    const clean = text.trim();
+    if (!clean) return;
+    setAiState("Translating...", "active");
+    try {
+      await fetch("/api/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: state.roomId, clientId: state.clientId, name: state.name, text: clean }),
+      });
+    } catch {
+      addNote("Network error sending message.");
+    }
+    if (!state.aiSpeaking) setAiState(state.micOn ? "Listening Live..." : "Connected • Tap Mic", state.micOn ? "active" : "idle");
+  }
+
+  function sendTyped(e) {
+    e.preventDefault();
+    const inp = document.getElementById("typeInput");
+    if (!inp.value.trim()) return;
+    sendSpokenText(inp.value);
+    inp.value = "";
+  }
+
+  function toggleMic() {
+    if (state.micOn) stopMic();
+    else startMic();
+  }
+
+  function startMic() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      alert("Please open in Google Chrome or Edge for live voice recognition.");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = state.speakLang;
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    rec.onstart = () => {
+      state.micOn = true;
+      const btn = document.getElementById("micBtn");
+      btn.textContent = "⏹ Listening... (Tap to Mute)";
+      btn.classList.add("on");
+      setAiState("Listening Live...", "active");
+    };
+
+    rec.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const r = event.results[i];
+        if (r.isFinal) {
+          document.getElementById("interimText").textContent = "";
+          sendSpokenText(r[0].transcript);
+        } else interim += r[0].transcript;
+      }
+      if (interim) document.getElementById("interimText").textContent = "Hearing: " + interim;
+    };
+
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed") {
+        addNote("Mic permission denied. Please allow microphone.");
+        stopMic();
+      }
+    };
+
+    rec.onend = () => {
+      if (state.micOn && !(state.aiSpeaking && document.getElementById("pauseMicOnSpeak").checked)) {
+        try { rec.start(); } catch {}
+      }
+    };
+
+    state.recognition = rec;
+    try { rec.start(); } catch {}
+  }
+
+  function stopMic() {
+    state.micOn = false;
+    const btn = document.getElementById("micBtn");
+    btn.textContent = "🎤 Tap to Start Speaking";
+    btn.classList.remove("on");
+    document.getElementById("interimText").textContent = "";
+    if (state.recognition) {
+      try { state.recognition.onend = null; state.recognition.stop(); } catch {}
+      state.recognition = null;
+    }
+    if (!state.aiSpeaking) setAiState("Connected • Tap Mic", "idle");
+  }
+
+  function enqueueTTS(text, lang) {
+    if (!text) return;
+    state.ttsQueue.push({ text, lang });
+    if (!state.ttsPlaying) processTTSQueue();
+  }
+
+  async function processTTSQueue() {
+    if (state.ttsQueue.length === 0) {
+      state.ttsPlaying = false;
+      state.aiSpeaking = false;
+      if (state.micOn && document.getElementById("pauseMicOnSpeak").checked && state.recognition) {
+        try { state.recognition.start(); } catch {}
+      }
+      setAiState(state.micOn ? "Listening Live..." : "Connected • Tap Mic", state.micOn ? "active" : "idle");
+      return;
+    }
+    state.ttsPlaying = true;
+    state.aiSpeaking = true;
+    setAiState("AI Speaking...", "speaking");
+    if (state.micOn && document.getElementById("pauseMicOnSpeak").checked && state.recognition) {
+      try { state.recognition.stop(); } catch {}
+    }
+    const item = state.ttsQueue.shift();
+    const ok = await playServerTTS(item.text, item.lang);
+    if (!ok) await playBrowserTTS(item.text, item.lang);
+    processTTSQueue();
+  }
+
+  function playServerTTS(text, lang) {
+    return new Promise((resolve) => {
+      const a = new Audio("/api/tts?lang=" + encodeURIComponent(lang) + "&text=" + encodeURIComponent(text));
+      let done = false;
+      const fin = (v) => { if (!done) { done = true; resolve(v); } };
+      a.onended = () => fin(true);
+      a.onerror = () => fin(false);
+      a.play().catch(() => fin(false));
+      setTimeout(() => fin(false), 18000);
+    });
+  }
+
+  function playBrowserTTS(text, lang) {
+    return new Promise((resolve) => {
+      if (!("speechSynthesis" in window)) return resolve();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang;
+      u.onend = resolve;
+      u.onerror = resolve;
+      speechSynthesis.speak(u);
+    });
+  }
+
+  // Optional direct raw voice via WebRTC
+  async function sendSignal(signal) {
+    await fetch("/api/signal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: state.roomId, clientId: state.clientId, signal }),
+    });
+  }
+
+  function createPeerConnection() {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    pc.onicecandidate = (e) => { if (e.candidate) sendSignal({ type: "candidate", candidate: e.candidate }); };
+    pc.ontrack = (e) => { document.getElementById("remoteAudio").srcObject = e.streams[0]; };
+    state.pc = pc;
+    return pc;
+  }
+
+  async function toggleRawAudio() {
+    if (state.rawAudioOn) return stopRawAudio();
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.localStream = s;
+      const pc = createPeerConnection();
+      s.getTracks().forEach((t) => pc.addTrack(t, s));
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await sendSignal({ type: "offer", sdp: offer });
+      state.rawAudioOn = true;
+      document.getElementById("rawLbl").textContent = "Raw Voice: ON";
+    } catch (e) {
+      addNote("WebRTC error: " + e.message);
+    }
+  }
+
+  function stopRawAudio() {
+    state.rawAudioOn = false;
+    document.getElementById("rawLbl").textContent = "Raw Voice: OFF";
+    if (state.localStream) { state.localStream.getTracks().forEach((t) => t.stop()); state.localStream = null; }
+    if (state.pc) { state.pc.close(); state.pc = null; }
+  }
+
+  async function handleWebRTCSignal({ signal }) {
+    try {
+      if (signal.type === "offer") {
+        const pc = state.pc || createPeerConnection();
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        if (!state.localStream) {
+          try {
+            state.localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            state.localStream.getTracks().forEach((t) => pc.addTrack(t, state.localStream));
+            state.rawAudioOn = true;
+            document.getElementById("rawLbl").textContent = "Raw Voice: ON";
+          } catch {}
+        }
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        await sendSignal({ type: "answer", sdp: ans });
+      } else if (signal.type === "answer" && state.pc) {
+        await state.pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+      } else if (signal.type === "candidate" && state.pc) {
+        await state.pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+      }
+    } catch {}
+  }
+</script>
+</body>
+</html>`;
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log("");
+  console.log("====================================================");
+  console.log("  BHASHABRIDGE AI APP IS RUNNING!");
+  console.log("====================================================");
+  console.log(`  Local:   http://localhost:${PORT}`);
+  for (const ip of getLocalIPs()) console.log(`  Network: http://${ip}:${PORT}`);
+  console.log("  Sender / Receiver • WhatsApp Share • Installable PWA");
+  console.log("====================================================");
+  console.log("");
+});
