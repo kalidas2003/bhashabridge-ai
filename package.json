@@ -1,0 +1,13 @@
+{
+  "name": "bhashabridge-ai-call-translator",
+  "version": "1.0.0",
+  "description": "Free unlimited real-time two-way AI call translator with Sender/Receiver WhatsApp share and PWA support.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}
