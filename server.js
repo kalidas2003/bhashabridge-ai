@@ -871,6 +871,9 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
 
     <div class="roster" id="rosterBox"></div>
+    <div id="waitingBanner" class="hidden" style="background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:#fde68a; border-radius:12px; padding:9px 12px; font-size:0.78rem; text-align:center;">
+      ⏳ <b>Waiting for the other person to join room <span id="waitRoomCode"></span>...</b> Share the WhatsApp link or paste the same code on the other device!
+    </div>
     <div class="feed" id="feed"></div>
     <div class="interim" id="interimText"></div>
 
@@ -979,7 +982,26 @@ const HTML_PAGE = `<!DOCTYPE html>
     pc: null,
     localStream: null,
     wakeLock: null,
+    audioUnlocked: false,
   };
+
+  function unlockAudio() {
+    if (state.audioUnlocked) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        const ctx = new AC();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.05);
+      }
+      state.audioUnlocked = true;
+    } catch {}
+  }
 
   async function requestWakeLock() {
     try {
@@ -1091,6 +1113,7 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   function joinRoom({ roomId, name, role, targetLang }) {
+    unlockAudio();
     state.roomId = roomId;
     state.name = name;
     state.role = role;
@@ -1155,11 +1178,17 @@ const HTML_PAGE = `<!DOCTYPE html>
   function renderRoster(list) {
     const box = document.getElementById("rosterBox");
     box.innerHTML = "";
+    const count = (list || []).length;
     for (const p of list || []) {
       const el = document.createElement("div");
       el.className = "chip" + (p.id === state.clientId ? " me" : "");
       el.textContent = (p.id === state.clientId ? "You" : p.name) + ": " + p.targetLangName;
       box.appendChild(el);
+    }
+    const banner = document.getElementById("waitingBanner");
+    if (banner) {
+      document.getElementById("waitRoomCode").textContent = state.roomId;
+      banner.classList.toggle("hidden", count >= 2);
     }
   }
 
@@ -1209,6 +1238,15 @@ const HTML_PAGE = `<!DOCTYPE html>
       o.className = "orig";
       o.textContent = "AI (" + msg.targetLangName + "): " + msg.translatedText;
       div.appendChild(o);
+    }
+
+    if (msg.role === "incoming" && msg.translatedText) {
+      const replay = document.createElement("button");
+      replay.type = "button";
+      replay.style.cssText = "align-self:flex-start; margin-top:4px; border:1px solid rgba(99,102,241,0.45); background:rgba(99,102,241,0.18); color:#c7d2fe; border-radius:999px; padding:3px 10px; font-size:0.72rem; cursor:pointer;";
+      replay.textContent = "🔊 Play Voice";
+      replay.onclick = () => { unlockAudio(); enqueueTTS(msg.translatedText, msg.targetLang); };
+      div.appendChild(replay);
     }
 
     feed.appendChild(div);
@@ -1293,6 +1331,8 @@ const HTML_PAGE = `<!DOCTYPE html>
       if (e.error === "not-allowed") {
         addNote("Mic permission denied. Please allow microphone.");
         stopMic();
+      } else if (e.error === "aborted" || e.error === "audio-capture") {
+        addNote("Mic stopped (" + e.error + "). Note: On one PC, only 1 browser tab can hold the mic at a time — use 2 devices or type in the 2nd tab.");
       }
     };
 
