@@ -33,7 +33,7 @@ public class MainActivity extends Activity {
     private static final int REQ_MIC = 101;
     private static final String PREFS = "bhashabridge_prefs";
     private static final String KEY_URL = "server_url";
-    private static final String DEFAULT_URL = "https://bhashabridge-ai.onrender.com";
+    private static final String DEFAULT_URL = "https://bhashabridge-ai-zfah.onrender.com";
 
     private WebView webView;
     private TextView loadingOverlay;
