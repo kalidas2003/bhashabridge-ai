@@ -1230,7 +1230,7 @@ const HTML_PAGE = `<!DOCTYPE html>
       const u = new URL(raw);
       const r = u.searchParams.get("room");
       if (r) return r.trim().toUpperCase().slice(0, 64);
-      const seg = u.pathname.replace(/^\/+|\/+$/g, "").split("/").pop();
+      const seg = u.pathname.replace(/^[/]+|[/]+$/g, "").split("/").pop();
       if (seg && seg !== "index.html") return seg.toUpperCase().slice(0, 64);
     } catch {}
     const m = raw.match(/room=([A-Za-z0-9_-]+)/i);
@@ -1253,7 +1253,7 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   const urlParams = new URLSearchParams(location.search);
-  const pathSeg = location.pathname.replace(/^\/+|\/+$/g, "").split("/").pop();
+  const pathSeg = location.pathname.replace(/^[/]+|[/]+$/g, "").split("/").pop();
   const invitedRoom = urlParams.get("room") || (pathSeg && pathSeg !== "index.html" ? pathSeg : "");
   if (invitedRoom) {
     document.getElementById("receiverInput").value = invitedRoom.toUpperCase().slice(0, 64);
