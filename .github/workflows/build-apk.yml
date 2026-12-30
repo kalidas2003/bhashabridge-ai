@@ -45,13 +45,14 @@ jobs:
       - name: Publish GitHub Release with APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.3-apk
-          name: BhashaBridge AI Android APK (v1.0.3)
+          tag_name: v2.0.0-apk
+          name: BhashaBridge AI v2.0.0 (Founder Kalidas)
           body: |
-            BhashaBridge AI — Any Language to Speak AI (Founder: Kalidas)
-            - Custom Android App Logo Icon
-            - Mass animated Splash Screen (Founder: Kalidas)
-            - Unlimited-digit Call Codes + Sender/Receiver + WhatsApp Share
+            BhashaBridge AI — Any Language to Speak AI (Founded by Kalidas)
+            - Custom K-Kalidas Logo Icon
+            - Mass animated Splash Screen (FOUNDER: KALIDAS)
+            - Tanglish + 28+ Languages + Multi-Engine Auto-Translation
+            - Unlimited-digit Call Codes + Copy Code & Copy URL + WhatsApp Share
           files: BhashaBridge-AI.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
