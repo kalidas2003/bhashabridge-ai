@@ -10,6 +10,8 @@
 
 const http = require("http");
 const https = require("https");
+const fs = require("fs");
+const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
 const { URL } = require("url");
@@ -464,6 +466,23 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === "GET" && pathname === "/api/health") {
     return sendJson(res, 200, { ok: true, rooms: rooms.size, founder: "Kalidas" });
+  }
+
+  // Direct APK download endpoint (zero redirect - Uptodown / App Store compatible)
+  if (req.method === "GET" && pathname === "/BhashaBridge-AI.apk") {
+    const apkPath = path.join(__dirname, "BhashaBridge-AI.apk");
+    if (fs.existsSync(apkPath)) {
+      const stat = fs.statSync(apkPath);
+      res.writeHead(200, {
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Length": stat.size,
+        "Content-Disposition": 'attachment; filename="BhashaBridge-AI.apk"',
+        "Cache-Control": "no-store",
+      });
+      return fs.createReadStream(apkPath).pipe(res);
+    }
+    res.writeHead(404);
+    return res.end("APK not found");
   }
 
   // Check if a room code already has an active Sender
