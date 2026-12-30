@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -88,6 +90,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                if (!showingErrorPage) loadingOverlay.setVisibility(View.GONE);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 if (!showingErrorPage) loadingOverlay.setVisibility(View.GONE);
             }
@@ -148,6 +155,9 @@ public class MainActivity extends Activity {
         showingErrorPage = false;
         loadingOverlay.setVisibility(View.VISIBLE);
         webView.loadUrl(prefs.getString(KEY_URL, DEFAULT_URL));
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (!showingErrorPage) loadingOverlay.setVisibility(View.GONE);
+        }, 3000);
     }
 
     private void saveAndLoad(String raw) {
