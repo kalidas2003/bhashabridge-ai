@@ -1758,12 +1758,12 @@ const HTML_PAGE = `<!DOCTYPE html>
     }
     const rec = new SR();
     rec.lang = state.speakLang === "tanglish" ? "ta-IN" : state.speakLang;
-    rec.continuous = true;
+    rec.continuous = false; // Single-utterance mode prevents Android Chrome "hi hi what is hi your name" duplication bug
     rec.interimResults = true;
 
     rec.onstart = () => {
       state.micOn = true;
-      rec._seenFinal = new Set();
+      rec._sentThisUtterance = false;
       const btn = document.getElementById("micBtn");
       btn.textContent = "⏹ Listening... (Tap to Mute)";
       btn.classList.add("on");
@@ -1771,44 +1771,29 @@ const HTML_PAGE = `<!DOCTYPE html>
     };
 
     rec.onresult = (event) => {
-      if (!rec._seenFinal) rec._seenFinal = new Set();
-      let interim = "";
-      const now = Date.now();
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      let finalStr = "";
+      let interimStr = "";
+      for (let i = 0; i < event.results.length; i++) {
         const r = event.results[i];
+        const t = (r[0].transcript || "").trim();
+        if (!t) continue;
         if (r.isFinal) {
-          if (rec._seenFinal.has(i)) continue;
-          rec._seenFinal.add(i);
-          const chunk = (r[0].transcript || "").trim();
-          if (!chunk) continue;
-          // Deduplicate Android Web Speech API repeated final chunks
-          if (state.lastMicChunk === chunk.toLowerCase() && (now - (state.lastMicChunkAt || 0)) < 3500) {
-            continue;
-          }
-          state.lastMicChunk = chunk.toLowerCase();
-          state.lastMicChunkAt = now;
-
-          if (state.displayMode === "voice_only") {
-            document.getElementById("interimText").textContent = "";
-            sendSpokenText(chunk);
-          } else {
-            const bufLower = (state.speechBuffer || "").toLowerCase();
-            if (!bufLower.endsWith(chunk.toLowerCase())) {
-              state.speechBuffer = (state.speechBuffer ? state.speechBuffer + " " + chunk : chunk).trim();
-            }
-          }
+          finalStr = finalStr ? finalStr + " " + t : t;
         } else {
-          interim += r[0].transcript;
+          interimStr = interimStr ? interimStr + " " + t : t;
         }
       }
-      if (state.displayMode === "voice_only") {
-        if (interim) document.getElementById("interimText").textContent = "🎙 Live Call: " + interim;
-      } else {
-        const preview = [state.speechBuffer, interim.trim()].filter(Boolean).join(" ");
-        if (preview) {
-          document.getElementById("interimText").textContent = "🎙 Waiting 5s pause to send: " + preview;
-          if (state.speechTimer) clearTimeout(state.speechTimer);
-          state.speechTimer = setTimeout(flushSpeechBuffer, 5000);
+      if (interimStr) {
+        document.getElementById("interimText").textContent = "🎙 Hearing: " + interimStr;
+      }
+      if (finalStr && !rec._sentThisUtterance) {
+        rec._sentThisUtterance = true;
+        document.getElementById("interimText").textContent = "";
+        const now = Date.now();
+        if (state.lastMicChunk !== finalStr.toLowerCase() || (now - (state.lastMicChunkAt || 0)) > 2000) {
+          state.lastMicChunk = finalStr.toLowerCase();
+          state.lastMicChunkAt = now;
+          sendSpokenText(finalStr);
         }
       }
     };
