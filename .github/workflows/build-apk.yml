@@ -29,30 +29,46 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Build Debug APK
-        working-directory: android-app
-        run: gradle assembleDebug --no-daemon
+      - name: Generate Release Keystore
+        run: |
+          keytool -genkey -v \
+            -keystore bhashabridge-release.jks \
+            -alias bhashabridge \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass Kalidas@2026 \
+            -keypass Kalidas@2026 \
+            -dname "CN=Kalidas, OU=BhashaBridge AI, O=BhashaBridge, L=Chennai, ST=TN, C=IN"
 
-      - name: Rename APK
-        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk BhashaBridge-AI.apk
+      - name: Build Signed Release APK
+        working-directory: android-app
+        run: |
+          gradle assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/bhashabridge-release.jks" \
+            -Pandroid.injected.signing.store.password="Kalidas@2026" \
+            -Pandroid.injected.signing.key.alias="bhashabridge" \
+            -Pandroid.injected.signing.key.password="Kalidas@2026"
+
+      - name: Prepare Release APK
+        run: cp android-app/app/build/outputs/apk/release/app-release.apk BhashaBridge-AI.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BhashaBridge-AI-APK
+          name: BhashaBridge-AI-Release-APK
           path: BhashaBridge-AI.apk
 
-      - name: Publish GitHub Release with APK
+      - name: Publish GitHub Release with Signed APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.1-apk
-          name: BhashaBridge AI v2.0.1 (3s Splash Fix)
+          tag_name: v2.1.0-release
+          name: BhashaBridge AI v2.1.0 (Store-Ready Signed Release APK)
           body: |
-            BhashaBridge AI — Any Language to Speak AI (Founded by Kalidas)
-            - Custom K-Kalidas Logo Icon
-            - Mass animated Splash Screen (FOUNDER: KALIDAS)
-            - Tanglish + 28+ Languages + Multi-Engine Auto-Translation
-            - Unlimited-digit Call Codes + Copy Code & Copy URL + WhatsApp Share
+            Store-Ready Signed Release APK for APKPure, Uptodown, Indus Appstore & Amazon Appstore!
+            - Package ID: com.bhashabridge.ai
+            - Founded by Kalidas • Any Language to Speak AI
+            - Tanglish + 28+ Languages + Voice Only/Voice+Text + Recording + Unique Sender Lock
           files: BhashaBridge-AI.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
