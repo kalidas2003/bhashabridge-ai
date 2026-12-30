@@ -1763,6 +1763,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 
     rec.onstart = () => {
       state.micOn = true;
+      rec._seenFinal = new Set();
       const btn = document.getElementById("micBtn");
       btn.textContent = "⏹ Listening... (Tap to Mute)";
       btn.classList.add("on");
@@ -1770,18 +1771,29 @@ const HTML_PAGE = `<!DOCTYPE html>
     };
 
     rec.onresult = (event) => {
+      if (!rec._seenFinal) rec._seenFinal = new Set();
       let interim = "";
+      const now = Date.now();
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const r = event.results[i];
         if (r.isFinal) {
+          if (rec._seenFinal.has(i)) continue;
+          rec._seenFinal.add(i);
           const chunk = (r[0].transcript || "").trim();
-          if (chunk) {
-            if (state.displayMode === "voice_only") {
-              // Phone-call mode: send immediately without 5s wait
-              document.getElementById("interimText").textContent = "";
-              sendSpokenText(chunk);
-            } else {
-              // Voice + Text mode: buffer full sentence for 5s pause
+          if (!chunk) continue;
+          // Deduplicate Android Web Speech API repeated final chunks
+          if (state.lastMicChunk === chunk.toLowerCase() && (now - (state.lastMicChunkAt || 0)) < 3500) {
+            continue;
+          }
+          state.lastMicChunk = chunk.toLowerCase();
+          state.lastMicChunkAt = now;
+
+          if (state.displayMode === "voice_only") {
+            document.getElementById("interimText").textContent = "";
+            sendSpokenText(chunk);
+          } else {
+            const bufLower = (state.speechBuffer || "").toLowerCase();
+            if (!bufLower.endsWith(chunk.toLowerCase())) {
               state.speechBuffer = (state.speechBuffer ? state.speechBuffer + " " + chunk : chunk).trim();
             }
           }
