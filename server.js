@@ -157,14 +157,51 @@ async function tanglishToTamil(text) {
   }
 }
 
-// Multi-engine Free Auto-Detect & Translation (Google -> MyMemory -> Lingva)
+// Unicode script auto-detector (so MyMemory & fallbacks always get a real source lang!)
+function detectScriptLang(text) {
+  const s = String(text || "");
+  if (/[\u0B80-\u0BFF]/.test(s)) return "ta"; // Tamil
+  if (/[\u0900-\u097F]/.test(s)) return "hi"; // Hindi / Devanagari
+  if (/[\u0C00-\u0C7F]/.test(s)) return "te"; // Telugu
+  if (/[\u0D00-\u0D7F]/.test(s)) return "ml"; // Malayalam
+  if (/[\u0C80-\u0CFF]/.test(s)) return "kn"; // Kannada
+  if (/[\u0980-\u09FF]/.test(s)) return "bn"; // Bengali
+  if (/[\u0A80-\u0AFF]/.test(s)) return "gu"; // Gujarati
+  if (/[\u0A00-\u0A7F]/.test(s)) return "pa"; // Punjabi
+  if (/[\u0600-\u06FF]/.test(s)) return "ar"; // Arabic / Urdu
+  if (/[\u0D80-\u0DFF]/.test(s)) return "si"; // Sinhala
+  if (/[\u3040-\u30FF]/.test(s)) return "ja"; // Japanese
+  if (/[\uAC00-\uD7AF]/.test(s)) return "ko"; // Korean
+  if (/[\u4E00-\u9FFF]/.test(s)) return "zh-CN"; // Chinese
+  if (/[\u0400-\u04FF]/.test(s)) return "ru"; // Russian
+  if (/[\u0E00-\u0E7F]/.test(s)) return "th"; // Thai
+  return "en";
+}
+
+// Multi-engine Free Auto-Detect & Translation (Google gtx -> clients5 -> MyMemory -> ftapi)
 async function translateCore(text, sourceLang, targetLang, includeRoman = false) {
   const cleanText = String(text || "").trim();
   if (!cleanText) {
     return { translated: "", roman: "", detectedLang: "unknown", detectedLangName: "Unknown" };
   }
 
-  // 1. Primary: Google Translate free gtx endpoint
+  const guessedSource =
+    sourceLang && sourceLang !== "auto" && sourceLang !== "tanglish"
+      ? sourceLang.split("-")[0]
+      : detectScriptLang(cleanText);
+
+  // If source and target are identical (e.g. both en), return immediately
+  if (guessedSource === targetLang && !includeRoman && sourceLang !== "auto") {
+    return {
+      translated: cleanText,
+      roman: "",
+      detectedLang: guessedSource,
+      detectedLangName: getLangName(guessedSource),
+      engine: "direct-same",
+    };
+  }
+
+  // 1. Google Translate free gtx endpoint
   try {
     const url =
       "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" +
@@ -188,7 +225,7 @@ async function translateCore(text, sourceLang, targetLang, includeRoman = false)
           }
         }
       }
-      const detectedLang = (typeof json[2] === "string" && json[2]) || sourceLang || "auto";
+      const detectedLang = (typeof json[2] === "string" && json[2]) || guessedSource;
       if (translated.trim()) {
         return {
           translated: translated.trim(),
@@ -201,51 +238,78 @@ async function translateCore(text, sourceLang, targetLang, includeRoman = false)
     }
   } catch {}
 
-  // 2. Fallback: MyMemory Free API
+  // 2. Google clients5 endpoint
   try {
-    const sl = sourceLang && sourceLang !== "auto" ? sourceLang : "autodetect";
     const url =
-      "https://api.mymemory.translated.net/get?q=" +
-      encodeURIComponent(cleanText) +
-      "&langpair=" +
-      encodeURIComponent(`${sl}|${targetLang}`);
+      "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=" +
+      encodeURIComponent(sourceLang || "auto") +
+      "&tl=" +
+      encodeURIComponent(targetLang) +
+      "&q=" +
+      encodeURIComponent(cleanText);
     const resp = await httpsGetBuffer(url);
     if (resp.status === 200) {
       const json = JSON.parse(resp.body.toString("utf8"));
-      const translated = json?.responseData?.translatedText;
-      const detectedLang = json?.responseData?.detectedLanguage || sl;
-      if (translated && translated.trim()) {
+      const translated = Array.isArray(json)
+        ? (typeof json[0] === "string" ? json[0] : json[0]?.[0])
+        : json?.sentences?.[0]?.trans;
+      if (translated && String(translated).trim()) {
         return {
-          translated: translated.trim(),
+          translated: String(translated).trim(),
           roman: "",
-          detectedLang,
-          detectedLangName: getLangName(detectedLang),
-          engine: "mymemory-free",
+          detectedLang: guessedSource,
+          detectedLangName: getLangName(guessedSource),
+          engine: "google-clients5",
         };
       }
     }
   } catch {}
 
-  // 3. Fallback: Lingva Translate
+  // 3. MyMemory Free API (using real guessedSource, NEVER 'autodetect')
   try {
-    const sl = sourceLang || "auto";
+    const sl = guessedSource || "en";
+    if (sl !== targetLang) {
+      const url =
+        "https://api.mymemory.translated.net/get?q=" +
+        encodeURIComponent(cleanText) +
+        "&langpair=" +
+        encodeURIComponent(`${sl}|${targetLang}`);
+      const resp = await httpsGetBuffer(url);
+      if (resp.status === 200) {
+        const json = JSON.parse(resp.body.toString("utf8"));
+        const translated = json?.responseData?.translatedText;
+        if (translated && translated.trim() && !/INVALID LANGUAGE PAIR/i.test(translated)) {
+          return {
+            translated: translated.trim(),
+            roman: "",
+            detectedLang: sl,
+            detectedLangName: getLangName(sl),
+            engine: "mymemory-free",
+          };
+        }
+      }
+    }
+  } catch {}
+
+  // 4. FreeTranslate API mirror
+  try {
     const url =
-      "https://lingva.ml/api/v1/" +
-      encodeURIComponent(sl) +
-      "/" +
+      "https://ftapi.pythonanywhere.com/translate?sl=" +
+      encodeURIComponent(guessedSource || "auto") +
+      "&dl=" +
       encodeURIComponent(targetLang) +
-      "/" +
+      "&text=" +
       encodeURIComponent(cleanText);
     const resp = await httpsGetBuffer(url);
     if (resp.status === 200) {
       const json = JSON.parse(resp.body.toString("utf8"));
-      if (json && json.translation) {
+      if (json && json["destination-text"]) {
         return {
-          translated: json.translation.trim(),
+          translated: String(json["destination-text"]).trim(),
           roman: "",
-          detectedLang: json?.info?.detectedSource || sl,
-          detectedLangName: getLangName(json?.info?.detectedSource || sl),
-          engine: "lingva-free",
+          detectedLang: json["source-language"] || guessedSource,
+          detectedLangName: getLangName(json["source-language"] || guessedSource),
+          engine: "ftapi-free",
         };
       }
     }
@@ -254,8 +318,8 @@ async function translateCore(text, sourceLang, targetLang, includeRoman = false)
   return {
     translated: cleanText,
     roman: "",
-    detectedLang: "unknown",
-    detectedLangName: "Unknown",
+    detectedLang: guessedSource,
+    detectedLangName: getLangName(guessedSource),
     engine: "fallback-original",
   };
 }
@@ -1303,8 +1367,24 @@ const HTML_PAGE = `<!DOCTYPE html>
       if (d.left) addNote(d.left.name + " left the call.");
     });
 
-    es.addEventListener("message", (e) => {
+    es.addEventListener("message", async (e) => {
       const msg = JSON.parse(e.data);
+      // Client-side backup translator if cloud server was rate-limited
+      if (msg.engine === "fallback-original" && msg.originalText && msg.targetLang) {
+        try {
+          const tl = msg.targetLang === "tanglish" ? "ta" : msg.targetLang;
+          const r = await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + encodeURIComponent(tl) + "&dt=t&q=" + encodeURIComponent(msg.originalText));
+          if (r.ok) {
+            const j = await r.json();
+            const tr = Array.isArray(j[0]) ? j[0].map((p) => p && p[0] ? p[0] : "").join("") : "";
+            if (tr.trim()) {
+              msg.translatedText = tr.trim();
+              msg.ttsText = tr.trim();
+              msg.ttsLang = tl;
+            }
+          }
+        } catch {}
+      }
       renderMessage(msg);
       const voiceText = msg.ttsText || msg.translatedText;
       const voiceLang = msg.ttsLang || msg.targetLang;
