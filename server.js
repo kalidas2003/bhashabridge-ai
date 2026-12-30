@@ -1346,12 +1346,12 @@ const HTML_PAGE = `<!DOCTYPE html>
 
     es.addEventListener("message", async (e) => {
       const msg = JSON.parse(e.data);
-      // Client-side translator backup whenever cloud server echoed original text
+      // Upgrade to Google Neural Translate directly from the user's phone whenever cloud server fell back to MyMemory/original
       const needsClientTr =
         msg.originalText &&
         msg.targetLang &&
-        (msg.engine === "fallback-original" ||
-          (msg.translatedText && msg.translatedText.trim() === msg.originalText.trim()));
+        msg.engine !== "google-free" &&
+        msg.engine !== "direct-same";
       if (needsClientTr) {
         const tl = msg.targetLang === "tanglish" ? "ta" : msg.targetLang;
         let translated = "";
@@ -1546,7 +1546,7 @@ const HTML_PAGE = `<!DOCTYPE html>
       return;
     }
     const rec = new SR();
-    rec.lang = state.speakLang === "tanglish" ? "en-IN" : state.speakLang;
+    rec.lang = state.speakLang === "tanglish" ? "ta-IN" : state.speakLang;
     rec.continuous = true;
     rec.interimResults = true;
 
