@@ -1260,7 +1260,21 @@ const HTML_PAGE = `<!DOCTYPE html>
     recChunks: [],
     recording: false,
     transcriptLog: [],
+    speechBuffer: "",
+    speechTimer: null,
   };
+
+  function flushSpeechBuffer() {
+    if (state.speechTimer) {
+      clearTimeout(state.speechTimer);
+      state.speechTimer = null;
+    }
+    const text = (state.speechBuffer || "").trim();
+    state.speechBuffer = "";
+    const el = document.getElementById("interimText");
+    if (el) el.textContent = "";
+    if (text) sendSpokenText(text);
+  }
 
   function unlockAudio() {
     if (state.audioUnlocked) return;
@@ -1760,11 +1774,20 @@ const HTML_PAGE = `<!DOCTYPE html>
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const r = event.results[i];
         if (r.isFinal) {
-          document.getElementById("interimText").textContent = "";
-          sendSpokenText(r[0].transcript);
-        } else interim += r[0].transcript;
+          const chunk = (r[0].transcript || "").trim();
+          if (chunk) {
+            state.speechBuffer = (state.speechBuffer ? state.speechBuffer + " " + chunk : chunk).trim();
+          }
+        } else {
+          interim += r[0].transcript;
+        }
       }
-      if (interim) document.getElementById("interimText").textContent = "Hearing: " + interim;
+      const preview = [state.speechBuffer, interim.trim()].filter(Boolean).join(" ");
+      if (preview) {
+        document.getElementById("interimText").textContent = "🎙 Waiting 5s pause to send: " + preview;
+        if (state.speechTimer) clearTimeout(state.speechTimer);
+        state.speechTimer = setTimeout(flushSpeechBuffer, 5000);
+      }
     };
 
     rec.onerror = (e) => {
@@ -1788,6 +1811,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 
   function stopMic() {
     state.micOn = false;
+    flushSpeechBuffer();
     const btn = document.getElementById("micBtn");
     btn.textContent = "🎤 Tap to Start Speaking";
     btn.classList.remove("on");
