@@ -1776,17 +1776,28 @@ const HTML_PAGE = `<!DOCTYPE html>
         if (r.isFinal) {
           const chunk = (r[0].transcript || "").trim();
           if (chunk) {
-            state.speechBuffer = (state.speechBuffer ? state.speechBuffer + " " + chunk : chunk).trim();
+            if (state.displayMode === "voice_only") {
+              // Phone-call mode: send immediately without 5s wait
+              document.getElementById("interimText").textContent = "";
+              sendSpokenText(chunk);
+            } else {
+              // Voice + Text mode: buffer full sentence for 5s pause
+              state.speechBuffer = (state.speechBuffer ? state.speechBuffer + " " + chunk : chunk).trim();
+            }
           }
         } else {
           interim += r[0].transcript;
         }
       }
-      const preview = [state.speechBuffer, interim.trim()].filter(Boolean).join(" ");
-      if (preview) {
-        document.getElementById("interimText").textContent = "🎙 Waiting 5s pause to send: " + preview;
-        if (state.speechTimer) clearTimeout(state.speechTimer);
-        state.speechTimer = setTimeout(flushSpeechBuffer, 5000);
+      if (state.displayMode === "voice_only") {
+        if (interim) document.getElementById("interimText").textContent = "🎙 Live Call: " + interim;
+      } else {
+        const preview = [state.speechBuffer, interim.trim()].filter(Boolean).join(" ");
+        if (preview) {
+          document.getElementById("interimText").textContent = "🎙 Waiting 5s pause to send: " + preview;
+          if (state.speechTimer) clearTimeout(state.speechTimer);
+          state.speechTimer = setTimeout(flushSpeechBuffer, 5000);
+        }
       }
     };
 
