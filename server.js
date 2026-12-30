@@ -308,7 +308,7 @@ const server = http.createServer(async (req, res) => {
 
   // Real-time SSE room stream
   if (req.method === "GET" && pathname === "/api/events") {
-    const roomId = (parsed.searchParams.get("room") || "1234").trim().toUpperCase().slice(0, 24);
+    const roomId = (parsed.searchParams.get("room") || "1234").trim().toUpperCase().slice(0, 64);
     const clientId =
       (parsed.searchParams.get("clientId") || "").trim() ||
       crypto.randomBytes(6).toString("hex");
@@ -522,8 +522,14 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Main App UI
-  if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+  // Main App UI (also supports direct room URLs like /join/12345678 or /12345678)
+  const cleanPath = pathname.replace(/^\/+|\/+$/g, "");
+  const isDirectRoomPath =
+    cleanPath &&
+    cleanPath !== "index.html" &&
+    !cleanPath.startsWith("api/") &&
+    !cleanPath.includes(".");
+  if (req.method === "GET" && (pathname === "/" || pathname === "/index.html" || isDirectRoomPath)) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return res.end(HTML_PAGE);
   }
@@ -545,13 +551,13 @@ const HTML_PAGE = `<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="manifest" href="/manifest.json" />
 <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-<title>BhashaBridge AI — Live Call Translator</title>
+<title>BhashaBridge AI — Any Language to Speak AI</title>
 <style>
   :root {
-    --bg: #080c17;
-    --card: #121a2d;
-    --card-2: #19233c;
-    --border: rgba(148, 163, 184, 0.16);
+    --bg: #050814;
+    --card: rgba(15, 23, 42, 0.9);
+    --card-2: rgba(24, 34, 61, 0.92);
+    --border: rgba(129, 140, 248, 0.22);
     --text: #f8fafc;
     --muted: #94a3b8;
     --primary: #6366f1;
@@ -564,90 +570,114 @@ const HTML_PAGE = `<!DOCTYPE html>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif;
-    background: radial-gradient(circle at top, #1e1b4b 0%, var(--bg) 52%);
+    background:
+      radial-gradient(circle at 15% 10%, rgba(99, 102, 241, 0.28) 0%, transparent 42%),
+      radial-gradient(circle at 85% 20%, rgba(6, 182, 212, 0.22) 0%, transparent 40%),
+      linear-gradient(180deg, #070b19 0%, #03050d 100%);
     color: var(--text);
     min-height: 100vh;
     display: flex;
     justify-content: center;
   }
+
+  /* MASS INTRO SPLASH SCREEN */
+  .splash {
+    position: fixed; inset: 0; z-index: 9999;
+    background: radial-gradient(circle at center, #1e1b4b 0%, #050814 70%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; text-align: center; padding: 24px;
+    transition: opacity 0.55s ease, visibility 0.55s ease;
+  }
+  .splash.fade-out { opacity: 0; visibility: hidden; pointer-events: none; }
+  .splash-logo {
+    width: 96px; height: 96px; border-radius: 28px;
+    box-shadow: 0 0 45px rgba(99,102,241,0.65), 0 0 80px rgba(6,182,212,0.35);
+    animation: popIn 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .splash-title {
+    font-size: 1.95rem; font-weight: 900; letter-spacing: -0.5px;
+    background: linear-gradient(90deg, #fff, #a5b4fc, #67e8f9);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .splash-sub { font-size: 0.92rem; color: #cbd5e1; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; }
+  .splash-founder {
+    margin-top: 8px; padding: 7px 18px; border-radius: 999px;
+    background: rgba(99,102,241,0.18); border: 1px solid rgba(129,140,248,0.45);
+    font-size: 0.82rem; font-weight: 800; color: #e0e7ff; letter-spacing: 0.8px;
+  }
+  @keyframes popIn { 0% { transform: scale(0.7); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+
   .phone-shell {
-    width: 100%;
-    max-width: 520px;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    padding: 16px 14px 20px;
-    gap: 14px;
+    width: 100%; max-width: 520px; min-height: 100vh;
+    display: flex; flex-direction: column; padding: 14px 14px 18px; gap: 14px;
   }
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 4px;
+    padding: 10px 12px; border-radius: 18px;
+    background: var(--card); border: 1px solid var(--border);
+    backdrop-filter: blur(12px);
   }
   .brand { display: flex; align-items: center; gap: 11px; }
   .app-icon {
-    width: 44px; height: 44px; border-radius: 13px;
-    background: linear-gradient(135deg, #6366f1, #06b6d4);
-    display: grid; place-items: center; font-size: 20px;
+    width: 44px; height: 44px; border-radius: 13px; overflow: hidden; flex-shrink: 0;
     box-shadow: 0 6px 20px rgba(99, 102, 241, 0.45);
   }
-  .brand h1 { font-size: 1.12rem; font-weight: 800; letter-spacing: -0.2px; }
-  .brand p { font-size: 0.72rem; color: var(--muted); }
+  .brand h1 { font-size: 1.08rem; font-weight: 900; letter-spacing: -0.2px; }
+  .brand p { font-size: 0.7rem; color: #67e8f9; font-weight: 600; }
+  .founder-tag {
+    font-size: 0.66rem; padding: 4px 9px; border-radius: 999px;
+    background: linear-gradient(135deg, rgba(99,102,241,0.25), rgba(6,182,212,0.22));
+    border: 1px solid rgba(129,140,248,0.4); color: #e0e7ff; font-weight: 800;
+  }
   .install-btn {
-    border: 1px solid rgba(99,102,241,0.5);
-    background: rgba(99,102,241,0.18);
-    color: #c7d2fe; font-size: 0.75rem; font-weight: 700;
-    padding: 7px 11px; border-radius: 999px; cursor: pointer;
+    border: 1px solid rgba(99,102,241,0.5); background: rgba(99,102,241,0.18);
+    color: #c7d2fe; font-size: 0.72rem; font-weight: 700;
+    padding: 6px 10px; border-radius: 999px; cursor: pointer;
   }
   .hidden { display: none !important; }
 
-  /* HOME SCREEN */
-  .hero {
-    text-align: center;
-    padding: 18px 12px 6px;
+  .hero { text-align: center; padding: 14px 10px 4px; }
+  .hero-pill {
+    display: inline-block; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.9px;
+    text-transform: uppercase; padding: 5px 12px; border-radius: 999px;
+    background: rgba(6,182,212,0.15); border: 1px solid rgba(6,182,212,0.35);
+    color: #67e8f9; margin-bottom: 10px;
   }
-  .hero h2 { font-size: 1.48rem; font-weight: 800; line-height: 1.25; }
-  .hero p { font-size: 0.86rem; color: var(--muted); margin-top: 8px; line-height: 1.45; }
+  .hero h2 {
+    font-size: 1.58rem; font-weight: 900; line-height: 1.22;
+    background: linear-gradient(90deg, #ffffff, #c7d2fe);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .hero p { font-size: 0.84rem; color: var(--muted); margin-top: 8px; line-height: 1.45; }
 
-  .role-grid {
-    display: flex; flex-direction: column; gap: 14px; margin-top: 8px;
-  }
+  .role-grid { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; }
   .role-card {
+    position: relative; overflow: hidden;
     background: linear-gradient(145deg, var(--card), var(--card-2));
-    border: 1px solid var(--border);
-    border-radius: 22px;
-    padding: 20px;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    cursor: pointer;
-    text-align: left;
-    color: var(--text);
-    transition: transform 0.12s ease, border-color 0.2s ease;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--border); border-radius: 22px;
+    padding: 20px; display: flex; align-items: center; gap: 16px;
+    cursor: pointer; text-align: left; color: var(--text);
+    transition: transform 0.12s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
   }
   .role-card:active { transform: scale(0.98); }
-  .role-card.sender:hover { border-color: #6366f1; }
-  .role-card.receiver:hover { border-color: #10b981; }
+  .role-card.sender:hover { border-color: #6366f1; box-shadow: 0 12px 32px rgba(99,102,241,0.28); }
+  .role-card.receiver:hover { border-color: #10b981; box-shadow: 0 12px 32px rgba(16,185,129,0.28); }
   .role-badge {
-    width: 58px; height: 58px; border-radius: 17px; flex-shrink: 0;
+    width: 58px; height: 58px; border-radius: 18px; flex-shrink: 0;
     display: grid; place-items: center; font-size: 27px;
   }
-  .sender .role-badge { background: linear-gradient(135deg, #6366f1, #3b82f6); }
-  .receiver .role-badge { background: linear-gradient(135deg, #10b981, #06b6d4); }
-  .role-card h3 { font-size: 1.15rem; font-weight: 800; }
+  .sender .role-badge { background: linear-gradient(135deg, #6366f1, #3b82f6); box-shadow: 0 6px 18px rgba(99,102,241,0.45); }
+  .receiver .role-badge { background: linear-gradient(135deg, #10b981, #06b6d4); box-shadow: 0 6px 18px rgba(16,185,129,0.45); }
+  .role-card h3 { font-size: 1.15rem; font-weight: 900; letter-spacing: 0.3px; }
   .role-card p { font-size: 0.8rem; color: var(--muted); margin-top: 4px; line-height: 1.38; }
-  .arrow { margin-left: auto; font-size: 1.3rem; color: var(--muted); }
+  .arrow { margin-left: auto; font-size: 1.4rem; color: #a5b4fc; }
 
-  /* PANELS */
   .panel {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 22px;
-    padding: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 22px; padding: 18px; display: flex; flex-direction: column;
+    gap: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(12px);
   }
   .panel-head { display: flex; align-items: center; gap: 10px; }
   .back-btn {
@@ -659,29 +689,23 @@ const HTML_PAGE = `<!DOCTYPE html>
   input, select {
     width: 100%; padding: 12px 13px; border-radius: 13px;
     border: 1px solid rgba(148,163,184,0.24);
-    background: #0c1324; color: var(--text); font-size: 0.95rem; outline: none;
+    background: #091022; color: var(--text); font-size: 0.95rem; outline: none;
   }
   input:focus, select:focus { border-color: var(--primary); }
 
   .link-box {
-    background: #0c1324;
-    border: 1px dashed rgba(99,102,241,0.55);
-    border-radius: 14px;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+    background: #091022; border: 1px dashed rgba(99,102,241,0.6);
+    border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
   }
   .code-big {
-    font-size: 1.45rem; font-weight: 900; letter-spacing: 2px; color: #a5b4fc; text-align: center;
+    font-size: 1.3rem; font-weight: 900; letter-spacing: 1.5px; color: #a5b4fc;
+    text-align: center; word-break: break-all;
   }
-  .link-preview {
-    font-size: 0.74rem; color: var(--muted); word-break: break-all; text-align: center;
-  }
+  .link-preview { font-size: 0.73rem; color: var(--muted); word-break: break-all; text-align: center; }
 
   .btn {
     width: 100%; border: none; border-radius: 14px; padding: 13px 16px;
-    font-size: 0.95rem; font-weight: 700; cursor: pointer;
+    font-size: 0.95rem; font-weight: 800; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
     color: white; transition: transform 0.1s ease;
   }
@@ -693,13 +717,11 @@ const HTML_PAGE = `<!DOCTYPE html>
   .btn-red { background: linear-gradient(135deg, #ef4444, #dc2626); }
   .btn-row { display: flex; gap: 10px; }
 
-  /* CALL SCREEN */
   .call-top {
     display: flex; align-items: center; justify-content: space-between;
     padding: 10px 12px; border-radius: 15px;
     background: linear-gradient(90deg, rgba(99,102,241,0.18), rgba(6,182,212,0.16));
-    border: 1px solid rgba(99,102,241,0.35);
-    gap: 8px;
+    border: 1px solid rgba(99,102,241,0.35); gap: 8px;
   }
   .status-line { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; font-weight: 700; }
   .pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--green); animation: pulse 1.4s infinite; }
@@ -715,8 +737,8 @@ const HTML_PAGE = `<!DOCTYPE html>
   .chip.me { border-color: rgba(99,102,241,0.55); color: #c7d2fe; }
 
   .feed {
-    height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px;
-    padding: 10px; border-radius: 14px; background: #0a0f1d; border: 1px solid rgba(148,163,184,0.12);
+    height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px;
+    padding: 10px; border-radius: 14px; background: #070b18; border: 1px solid rgba(148,163,184,0.12);
   }
   .msg {
     max-width: 88%; padding: 9px 12px; border-radius: 14px;
@@ -744,27 +766,47 @@ const HTML_PAGE = `<!DOCTYPE html>
   .chk-row { display: flex; justify-content: space-between; font-size: 0.76rem; color: #cbd5e1; gap: 8px; flex-wrap: wrap; }
   .chk-row label { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-weight: 500; cursor: pointer; }
   .chk-row input { width: 15px; height: 15px; }
-  .foot-note { text-align: center; font-size: 0.72rem; color: var(--muted); padding-top: 4px; }
+
+  .footer {
+    margin-top: auto; text-align: center; padding: 12px 8px 4px;
+    font-size: 0.76rem; color: var(--muted);
+  }
+  .footer b {
+    color: #e0e7ff; font-weight: 900; letter-spacing: 0.6px;
+  }
 </style>
 </head>
 <body>
+
+<!-- MASS SPLASH INTRO -->
+<div id="splashScreen" class="splash">
+  <img src="/icon.svg" alt="BhashaBridge AI Logo" class="splash-logo" />
+  <div class="splash-title">BhashaBridge AI</div>
+  <div class="splash-sub">Any Language to Speak AI</div>
+  <div class="splash-founder">FOUNDER: KALIDAS</div>
+</div>
+
 <div class="phone-shell">
   <div class="topbar">
     <div class="brand">
-      <div class="app-icon">🌐</div>
+      <div class="app-icon"><img src="/icon.svg" alt="Logo" style="width:100%;height:100%;display:block;" /></div>
       <div>
         <h1>BhashaBridge AI</h1>
-        <p>Live Call Translator • All Languages</p>
+        <p>Any Language to Speak AI</p>
       </div>
     </div>
-    <button id="installBtn" class="install-btn hidden" onclick="installPWA()">📲 Install App</button>
+    <div style="display:flex; gap:6px; align-items:center;">
+      <span class="founder-tag">Founder: Kalidas</span>
+      <button id="installBtn" class="install-btn hidden" onclick="installPWA()">📲 Install</button>
+    </div>
   </div>
 
   <!-- 1) HOME SCREEN: SENDER / RECEIVER -->
   <div id="homeScreen">
     <div class="hero">
+      <span class="hero-pill">🌐 Any Language to Speak AI</span>
       <h2>Speak Your Language.<br/>Hear Theirs Live.</h2>
-      <p>Tamil ⇄ Hindi ⇄ English ⇄ Any Language.<br/>100% Free AI Voice Bridge during calls.</p>
+      <p>Tamil ⇄ Hindi ⇄ English ⇄ Any Language.<br/>Unlimited 2+ Hr Live AI Voice Bridge.</p>
     </div>
 
     <div class="role-grid">
@@ -772,7 +814,7 @@ const HTML_PAGE = `<!DOCTYPE html>
         <div class="role-badge">📤</div>
         <div>
           <h3>SENDER</h3>
-          <p>Create a call link &amp; share on WhatsApp. Speak in your language!</p>
+          <p>Create any-digit call code &amp; share on WhatsApp. Speak in your language!</p>
         </div>
         <span class="arrow">›</span>
       </button>
@@ -781,13 +823,11 @@ const HTML_PAGE = `<!DOCTYPE html>
         <div class="role-badge">📥</div>
         <div>
           <h3>RECEIVER</h3>
-          <p>Paste WhatsApp link or code, pick your language &amp; start talking!</p>
+          <p>Paste WhatsApp link or any-digit code, pick your language &amp; talk live!</p>
         </div>
         <span class="arrow">›</span>
       </button>
     </div>
-
-    <p class="foot-note" style="margin-top:20px;">AI auto-detects spoken language &amp; speaks back in the receiver's chosen language.</p>
   </div>
 
   <!-- 2) SENDER SCREEN -->
@@ -799,7 +839,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 
     <div>
       <label>Your Name</label>
-      <input id="senderName" type="text" placeholder="e.g. Karthik" />
+      <input id="senderName" type="text" placeholder="e.g. Kalidas" />
     </div>
 
     <div>
@@ -807,17 +847,23 @@ const HTML_PAGE = `<!DOCTYPE html>
       <select id="senderLang"></select>
     </div>
 
+    <div>
+      <label>Custom Call Code (Enter ANY digits / length you want!)</label>
+      <input id="senderCustomCode" type="text" placeholder="e.g. 9876543210 or KALIDAS-01" oninput="onCustomCodeInput()" />
+    </div>
+
     <div class="link-box">
-      <div class="code-big" id="senderRoomCode">CALL-1000</div>
+      <div class="code-big" id="senderRoomCode">10000001</div>
       <div class="link-preview" id="senderLinkPreview"></div>
       <div class="btn-row">
-        <button class="btn btn-wa" onclick="shareWhatsApp()">💬 Share on WhatsApp</button>
-        <button class="btn btn-dark" style="width:auto; padding:12px 16px;" onclick="copySenderLink()">📋 Copy</button>
+        <button class="btn btn-wa" onclick="shareWhatsApp()">💬 WhatsApp</button>
+        <button class="btn btn-dark" style="width:auto; padding:12px 13px;" onclick="copySenderCode()">🔢 Copy Code</button>
+        <button class="btn btn-dark" style="width:auto; padding:12px 13px;" onclick="copySenderLink()">🔗 Copy URL</button>
       </div>
     </div>
 
     <button class="btn btn-primary" onclick="startAsSender()">📞 Start Live AI Call</button>
-    <button class="btn btn-dark" style="padding:9px; font-size:0.8rem;" onclick="regenerateRoom()">🔄 Generate New Code</button>
+    <button class="btn btn-dark" style="padding:9px; font-size:0.8rem;" onclick="regenerateRoom()">🔄 Generate New 8-Digit Code</button>
   </div>
 
   <!-- 3) RECEIVER SCREEN -->
@@ -828,8 +874,8 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
 
     <div>
-      <label>Paste WhatsApp Link OR Room Code</label>
-      <input id="receiverInput" type="text" placeholder="Paste link or e.g. CALL-4821" />
+      <label>Paste WhatsApp Link OR Any-Digit Call Code</label>
+      <input id="receiverInput" type="text" placeholder="Paste link or any call code..." />
     </div>
 
     <div>
@@ -853,7 +899,7 @@ const HTML_PAGE = `<!DOCTYPE html>
         <span id="aiStatus">Ready</span>
       </div>
       <div style="display:flex; gap:6px; align-items:center;">
-        <span class="chip" id="roomBadge">Room</span>
+        <span class="chip" id="roomBadge" style="max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Room</span>
         <button class="btn btn-wa" style="width:auto; padding:6px 10px; font-size:0.74rem; border-radius:10px;" onclick="shareWhatsApp()">WhatsApp</button>
         <button class="btn btn-red" style="width:auto; padding:6px 10px; font-size:0.74rem; border-radius:10px;" onclick="leaveCall()">End</button>
       </div>
@@ -872,7 +918,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 
     <div class="roster" id="rosterBox"></div>
     <div id="waitingBanner" class="hidden" style="background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:#fde68a; border-radius:12px; padding:9px 12px; font-size:0.78rem; text-align:center;">
-      ⏳ <b>Waiting for the other person to join room <span id="waitRoomCode"></span>...</b> Share the WhatsApp link or paste the same code on the other device!
+      ⏳ <b>Waiting for the other person to join code <span id="waitRoomCode"></span>...</b> Share on WhatsApp!
     </div>
     <div class="feed" id="feed"></div>
     <div class="interim" id="interimText"></div>
@@ -889,6 +935,10 @@ const HTML_PAGE = `<!DOCTYPE html>
       <input id="typeInput" type="text" placeholder="Type in ANY language to test..." />
       <button class="btn btn-green" style="width:auto; padding:0 18px;" type="submit">Send</button>
     </form>
+  </div>
+
+  <div class="footer">
+    Any Language to Speak AI • Founded by <b>KALIDAS</b>
   </div>
 </div>
 
@@ -1018,6 +1068,11 @@ const HTML_PAGE = `<!DOCTYPE html>
     } catch {}
   }
 
+  setTimeout(() => {
+    const sp = document.getElementById("splashScreen");
+    if (sp) sp.classList.add("fade-out");
+  }, 1500);
+
   function showOnly(id) {
     for (const s of ["homeScreen", "senderScreen", "receiverScreen", "callScreen"]) {
       document.getElementById(s).classList.toggle("hidden", s !== id);
@@ -1029,7 +1084,15 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   function regenerateRoom() {
-    state.roomId = "CALL-" + Math.floor(1000 + Math.random() * 9000);
+    state.roomId = String(Math.floor(10000000 + Math.random() * 90000000));
+    document.getElementById("senderCustomCode").value = state.roomId;
+    document.getElementById("senderRoomCode").textContent = state.roomId;
+    document.getElementById("senderLinkPreview").textContent = getShareUrl();
+  }
+
+  function onCustomCodeInput() {
+    const val = document.getElementById("senderCustomCode").value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 64);
+    state.roomId = val || "10000001";
     document.getElementById("senderRoomCode").textContent = state.roomId;
     document.getElementById("senderLinkPreview").textContent = getShareUrl();
   }
@@ -1040,7 +1103,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 
   function openSender() {
     if (!document.getElementById("senderName").value) {
-      document.getElementById("senderName").value = "Sender";
+      document.getElementById("senderName").value = "Kalidas";
     }
     regenerateRoom();
     showOnly("senderScreen");
@@ -1059,11 +1122,18 @@ const HTML_PAGE = `<!DOCTYPE html>
     window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank");
   }
 
+  function copySenderCode() {
+    navigator.clipboard?.writeText(state.roomId).then(
+      () => alert("Call Code copied: " + state.roomId),
+      () => prompt("Copy Call Code:", state.roomId)
+    );
+  }
+
   function copySenderLink() {
     const url = getShareUrl();
     navigator.clipboard?.writeText(url).then(
-      () => alert("Link copied! Paste in WhatsApp:\\n" + url),
-      () => prompt("Copy this link:", url)
+      () => alert("Direct Call URL copied! Open in any phone/Windows browser:\\n" + url),
+      () => prompt("Copy this URL:", url)
     );
   }
 
@@ -1073,11 +1143,13 @@ const HTML_PAGE = `<!DOCTYPE html>
     try {
       const u = new URL(raw);
       const r = u.searchParams.get("room");
-      if (r) return r.trim().toUpperCase();
+      if (r) return r.trim().toUpperCase().slice(0, 64);
+      const seg = u.pathname.replace(/^\/+|\/+$/g, "").split("/").pop();
+      if (seg && seg !== "index.html") return seg.toUpperCase().slice(0, 64);
     } catch {}
     const m = raw.match(/room=([A-Za-z0-9_-]+)/i);
-    if (m) return m[1].toUpperCase();
-    return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24);
+    if (m) return m[1].toUpperCase().slice(0, 64);
+    return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 64);
   }
 
   function startAsSender() {
@@ -1098,11 +1170,12 @@ const HTML_PAGE = `<!DOCTYPE html>
     joinRoom({ roomId, name, role: "receiver", targetLang: lang });
   }
 
-  // Auto-open Receiver screen if user clicked a WhatsApp link (?room=XXXX)
+  // Auto-open Receiver screen if user opened a direct room URL (?room=XXXX or /XXXX)
   const urlParams = new URLSearchParams(location.search);
-  const invitedRoom = urlParams.get("room");
+  const pathSeg = location.pathname.replace(/^\/+|\/+$/g, "").split("/").pop();
+  const invitedRoom = urlParams.get("room") || (pathSeg && pathSeg !== "index.html" ? pathSeg : "");
   if (invitedRoom) {
-    document.getElementById("receiverInput").value = invitedRoom.toUpperCase();
+    document.getElementById("receiverInput").value = invitedRoom.toUpperCase().slice(0, 64);
     openReceiver();
   }
 
