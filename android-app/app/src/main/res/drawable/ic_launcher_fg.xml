@@ -5,20 +5,16 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:pathData="M54,24 A30,30 0 1,0 54,84 A30,30 0 1,0 54,24 Z"
+        android:pathData="M54,20 A34,34 0 1,0 54,88 A34,34 0 1,0 54,20 Z"
         android:strokeWidth="4.5"
         android:strokeColor="#FFFFFF"
+        android:fillColor="#1E1B4B" />
+    <!-- Stylised K for Kalidas -->
+    <path
+        android:pathData="M42,35 L42,73 M42,54 L66,35 M48,51 L68,73"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#FDE047"
         android:fillColor="#00000000" />
-    <path
-        android:pathData="M54,24 C42,34 42,74 54,84 C66,74 66,34 54,24 Z"
-        android:strokeWidth="3.5"
-        android:strokeColor="#E0E7FF"
-        android:fillColor="#00000000" />
-    <path
-        android:pathData="M24,54 L84,54"
-        android:strokeWidth="3.5"
-        android:strokeColor="#E0E7FF" />
-    <path
-        android:pathData="M42,40 L50,40 L46,47 Z M66,68 L58,68 L62,61 Z"
-        android:fillColor="#FFFFFF" />
 </vector>
