@@ -1,11 +1,11 @@
 // ============================================================================
-// BHASHABRIDGE AI — PLAY STORE–STYLE LIVE CALL TRANSLATOR APP (SINGLE FILE)
+// BHASHABRIDGE AI — ANY LANGUAGE TO SPEAK AI (FOUNDER: KALIDAS)
 // ----------------------------------------------------------------------------
 // 100% Free • Zero npm dependencies • Sender / Receiver + WhatsApp Share
-// PWA Installable Mobile App (Manifest + Icon + Service Worker included!)
+// Supports 28+ Languages + Tanglish • Multi-Engine Auto-Translate • 2+ Hr Calls
 //
-// Run:    node server.js
-// Open:   http://localhost:3000  (or deploy free on Render.com for HTTPS)
+// Run:  node server.js
+// Open: http://localhost:3000
 // ============================================================================
 
 const http = require("http");
@@ -19,6 +19,7 @@ const rooms = new Map();
 
 const LANG_NAMES = {
   auto: "Auto-Detect",
+  tanglish: "Tanglish (Tamil in English)",
   ta: "Tamil (தமிழ்)",
   hi: "Hindi (हिन्दी)",
   en: "English",
@@ -125,63 +126,177 @@ function httpsGetBuffer(urlStr, headers = {}) {
   });
 }
 
-async function translateAuto(text, targetLang) {
+// Convert Tanglish (e.g. "epdi irukka macha") -> Tamil script using Google Input Tools
+async function tanglishToTamil(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return text;
+  try {
+    const converted = [];
+    for (const w of words) {
+      if (!/^[a-zA-Z]+['’]?[a-zA-Z]*$/.test(w)) {
+        converted.push(w);
+        continue;
+      }
+      const url =
+        "https://inputtools.google.com/request?text=" +
+        encodeURIComponent(w) +
+        "&itc=ta-t-i0-und&num=1&cp=0&cs=1&ie=utf-8&oe=utf-8";
+      const resp = await httpsGetBuffer(url);
+      if (resp.status === 200) {
+        const json = JSON.parse(resp.body.toString("utf8"));
+        if (json && json[0] === "SUCCESS" && json[1] && json[1][0] && json[1][0][1] && json[1][0][1][0]) {
+          converted.push(json[1][0][1][0]);
+          continue;
+        }
+      }
+      converted.push(w);
+    }
+    return converted.join(" ");
+  } catch {
+    return text;
+  }
+}
+
+// Multi-engine Free Auto-Detect & Translation (Google -> MyMemory -> Lingva)
+async function translateCore(text, sourceLang, targetLang, includeRoman = false) {
   const cleanText = String(text || "").trim();
   if (!cleanText) {
-    return { translated: "", detectedLang: "unknown", detectedLangName: "Unknown" };
+    return { translated: "", roman: "", detectedLang: "unknown", detectedLangName: "Unknown" };
   }
 
-  // Primary: Free Google Translate gtx endpoint with auto language detection
+  // 1. Primary: Google Translate free gtx endpoint
   try {
     const url =
-      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
+      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" +
+      encodeURIComponent(sourceLang || "auto") +
+      "&tl=" +
       encodeURIComponent(targetLang) +
-      "&dt=t&q=" +
+      "&dt=t" +
+      (includeRoman ? "&dt=rm" : "") +
+      "&q=" +
       encodeURIComponent(cleanText);
     const resp = await httpsGetBuffer(url);
     if (resp.status === 200) {
       const json = JSON.parse(resp.body.toString("utf8"));
-      const translated = Array.isArray(json[0])
-        ? json[0].map((part) => (part && part[0] ? part[0] : "")).join("")
-        : cleanText;
-      const detectedLang = (typeof json[2] === "string" && json[2]) || "auto";
-      return {
-        translated,
-        detectedLang,
-        detectedLangName: getLangName(detectedLang),
-        engine: "google-free",
-      };
+      let translated = "";
+      let roman = "";
+      if (Array.isArray(json[0])) {
+        for (const part of json[0]) {
+          if (Array.isArray(part)) {
+            if (typeof part[0] === "string") translated += part[0];
+            if (includeRoman && typeof part[2] === "string" && !part[0]) roman += part[2];
+          }
+        }
+      }
+      const detectedLang = (typeof json[2] === "string" && json[2]) || sourceLang || "auto";
+      if (translated.trim()) {
+        return {
+          translated: translated.trim(),
+          roman: roman.trim(),
+          detectedLang,
+          detectedLangName: getLangName(detectedLang),
+          engine: "google-free",
+        };
+      }
     }
   } catch {}
 
-  // Fallback: Free MyMemory API
+  // 2. Fallback: MyMemory Free API
   try {
+    const sl = sourceLang && sourceLang !== "auto" ? sourceLang : "autodetect";
     const url =
       "https://api.mymemory.translated.net/get?q=" +
       encodeURIComponent(cleanText) +
       "&langpair=" +
-      encodeURIComponent(`autodetect|${targetLang}`);
+      encodeURIComponent(`${sl}|${targetLang}`);
     const resp = await httpsGetBuffer(url);
     if (resp.status === 200) {
       const json = JSON.parse(resp.body.toString("utf8"));
-      const translated =
-        (json && json.responseData && json.responseData.translatedText) || cleanText;
-      const detectedLang =
-        (json && json.responseData && json.responseData.detectedLanguage) || "auto";
-      return {
-        translated,
-        detectedLang,
-        detectedLangName: getLangName(detectedLang),
-        engine: "mymemory-free",
-      };
+      const translated = json?.responseData?.translatedText;
+      const detectedLang = json?.responseData?.detectedLanguage || sl;
+      if (translated && translated.trim()) {
+        return {
+          translated: translated.trim(),
+          roman: "",
+          detectedLang,
+          detectedLangName: getLangName(detectedLang),
+          engine: "mymemory-free",
+        };
+      }
+    }
+  } catch {}
+
+  // 3. Fallback: Lingva Translate
+  try {
+    const sl = sourceLang || "auto";
+    const url =
+      "https://lingva.ml/api/v1/" +
+      encodeURIComponent(sl) +
+      "/" +
+      encodeURIComponent(targetLang) +
+      "/" +
+      encodeURIComponent(cleanText);
+    const resp = await httpsGetBuffer(url);
+    if (resp.status === 200) {
+      const json = JSON.parse(resp.body.toString("utf8"));
+      if (json && json.translation) {
+        return {
+          translated: json.translation.trim(),
+          roman: "",
+          detectedLang: json?.info?.detectedSource || sl,
+          detectedLangName: getLangName(json?.info?.detectedSource || sl),
+          engine: "lingva-free",
+        };
+      }
     }
   } catch {}
 
   return {
     translated: cleanText,
+    roman: "",
     detectedLang: "unknown",
     detectedLangName: "Unknown",
     engine: "fallback-original",
+  };
+}
+
+async function translateSmart(text, senderMode, targetLang) {
+  let workingText = String(text || "").trim();
+  let forcedSource = "auto";
+  let displayDetected = null;
+
+  // If sender chose Tanglish, convert English-script Tamil -> Tamil script first
+  if (senderMode === "tanglish") {
+    const tamilScript = await tanglishToTamil(workingText);
+    if (tamilScript && tamilScript !== workingText) {
+      workingText = tamilScript;
+      forcedSource = "ta";
+      displayDetected = "Tanglish → Tamil";
+    }
+  }
+
+  // If receiver wants Tanglish, translate to Tamil + return romanized Tanglish
+  if (targetLang === "tanglish") {
+    const res = await translateCore(workingText, forcedSource, "ta", true);
+    const tanglishText = res.roman || res.translated;
+    return {
+      translated: tanglishText,
+      ttsText: res.translated,
+      ttsLang: "ta",
+      detectedLang: forcedSource === "ta" ? "tanglish" : res.detectedLang,
+      detectedLangName: displayDetected || res.detectedLangName,
+      engine: res.engine,
+    };
+  }
+
+  const res = await translateCore(workingText, forcedSource, targetLang, false);
+  return {
+    translated: res.translated,
+    ttsText: res.translated,
+    ttsLang: targetLang,
+    detectedLang: forcedSource === "ta" ? "tanglish" : res.detectedLang,
+    detectedLangName: displayDetected || res.detectedLangName,
+    engine: res.engine,
   };
 }
 
@@ -242,32 +357,36 @@ function getLocalIPs() {
 }
 
 // ============================================================================
-// PWA ASSETS (Play Store–style Installable App)
+// CUSTOM KALIDAS LOGO & PWA ASSETS
 // ============================================================================
 const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="50%" stop-color="#3b82f6"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="50%" stop-color="#2563eb"/>
       <stop offset="100%" stop-color="#06b6d4"/>
     </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#g)"/>
-  <circle cx="256" cy="240" r="128" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="22"/>
-  <ellipse cx="256" cy="240" rx="58" ry="128" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="18"/>
-  <line x1="128" y1="240" x2="384" y2="240" stroke="rgba(255,255,255,0.85)" stroke-width="18"/>
-  <path d="M168 398 L226 364 L344 364 Q388 364 388 398 Q388 432 344 432 L168 432 Q124 432 124 398 Z" fill="rgba(255,255,255,0.94)"/>
-  <text x="256" y="410" text-anchor="middle" font-family="sans-serif" font-size="38" font-weight="800" fill="#4f46e5">A ⇄ அ</text>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <circle cx="256" cy="218" r="124" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="14"/>
+  <circle cx="256" cy="218" r="102" fill="rgba(15,23,42,0.28)" stroke="rgba(255,255,255,0.92)" stroke-width="12"/>
+  <text x="256" y="254" text-anchor="middle" font-family="Arial Black, sans-serif" font-size="122" font-weight="900" fill="url(#gold)">K</text>
+  <path d="M132 372 Q256 332 380 372 L380 430 Q256 462 132 430 Z" fill="rgba(15,23,42,0.78)" stroke="rgba(255,255,255,0.45)" stroke-width="6"/>
+  <text x="256" y="408" text-anchor="middle" font-family="Arial, sans-serif" font-size="36" font-weight="900" letter-spacing="4" fill="#ffffff">KALIDAS</text>
 </svg>`;
 
 const MANIFEST_JSON = JSON.stringify({
-  name: "BhashaBridge AI — Live Call Translator",
+  name: "BhashaBridge AI — Any Language to Speak AI",
   short_name: "BhashaBridge",
-  description: "Free real-time two-way AI voice translator with Sender/Receiver WhatsApp share.",
+  description: "Founded by Kalidas. Free unlimited two-way AI call translator with Tanglish support.",
   start_url: "/",
   display: "standalone",
   orientation: "portrait",
-  background_color: "#0b0f19",
+  background_color: "#050814",
   theme_color: "#6366f1",
   icons: [
     { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" }
@@ -275,7 +394,7 @@ const MANIFEST_JSON = JSON.stringify({
 });
 
 const SW_JS = `
-self.addEventListener('install', (e) => { self.skipWaiting(); });
+self.addEventListener('install', () => { self.skipWaiting(); });
 self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || e.request.url.includes('/api/')) return;
@@ -303,7 +422,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(SW_JS);
   }
   if (req.method === "GET" && pathname === "/api/health") {
-    return sendJson(res, 200, { ok: true, rooms: rooms.size });
+    return sendJson(res, 200, { ok: true, rooms: rooms.size, founder: "Kalidas" });
   }
 
   // Real-time SSE room stream
@@ -383,13 +502,14 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // AI Translation Bridge: Auto-detects sender's language & delivers in receiver's language
+  // Core AI Translation Bridge
   if (req.method === "POST" && pathname === "/api/speak") {
     try {
       const body = await readJsonBody(req);
       const roomId = String(body.roomId || "").trim().toUpperCase();
       const senderId = String(body.clientId || "").trim();
       const senderName = String(body.name || "Caller").trim().slice(0, 32);
+      const senderMode = String(body.speakLang || "auto").trim();
       const text = String(body.text || "").trim();
 
       if (!roomId || !text) {
@@ -410,7 +530,7 @@ const server = http.createServer(async (req, res) => {
       for (const receiver of receivers) {
         const tl = receiver.targetLang || "ta";
         if (!cache.has(tl)) {
-          const r = await translateAuto(text, tl);
+          const r = await translateSmart(text, senderMode, tl);
           cache.set(tl, r);
           if (detectedLang === "auto" && r.detectedLang) {
             detectedLang = r.detectedLang;
@@ -425,6 +545,8 @@ const server = http.createServer(async (req, res) => {
           senderName,
           originalText: text,
           translatedText: tr.translated,
+          ttsText: tr.ttsText,
+          ttsLang: tr.ttsLang,
           detectedLang: tr.detectedLang,
           detectedLangName: tr.detectedLangName,
           targetLang: tl,
@@ -437,7 +559,7 @@ const server = http.createServer(async (req, res) => {
       let selfResult = null;
       const senderClient = room.get(senderId);
       if (receivers.length === 0 && senderClient) {
-        selfResult = await translateAuto(text, senderClient.targetLang || "en");
+        selfResult = await translateSmart(text, senderMode, senderClient.targetLang || "en");
         detectedLang = selfResult.detectedLang;
         detectedLangName = selfResult.detectedLangName;
       }
@@ -450,6 +572,8 @@ const server = http.createServer(async (req, res) => {
           senderName,
           originalText: text,
           translatedText: selfResult ? selfResult.translated : null,
+          ttsText: selfResult ? selfResult.ttsText : null,
+          ttsLang: selfResult ? selfResult.ttsLang : null,
           detectedLang,
           detectedLangName,
           targetLang: selfResult ? senderClient.targetLang : null,
@@ -465,7 +589,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Optional WebRTC signaling for direct audio
+  // Optional WebRTC signaling
   if (req.method === "POST" && pathname === "/api/signal") {
     try {
       const body = await readJsonBody(req);
@@ -485,7 +609,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Free TTS Voice Proxy (plays crisp Tamil/Hindi/all languages)
+  // Free TTS Voice Proxy
   if (req.method === "GET" && pathname === "/api/tts") {
     const text = (parsed.searchParams.get("text") || "").trim();
     const lang = (parsed.searchParams.get("lang") || "en").trim();
@@ -522,7 +646,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Main App UI (also supports direct room URLs like /join/12345678 or /12345678)
+  // Serve UI for /, /index.html, or direct room URLs like /9876543210
   const cleanPath = pathname.replace(/^\/+|\/+$/g, "");
   const isDirectRoomPath =
     cleanPath &&
@@ -539,7 +663,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ============================================================================
-// PLAY STORE–STYLE MOBILE APP UI (HOME -> SENDER / RECEIVER -> LIVE CALL)
+// 4-PAGE MOBILE APP UI (SPLASH + SENDER + RECEIVER + LIVE CALL)
 // ============================================================================
 const HTML_PAGE = `<!DOCTYPE html>
 <html lang="en">
@@ -548,22 +672,19 @@ const HTML_PAGE = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="theme-color" content="#6366f1" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="manifest" href="/manifest.json" />
 <link rel="icon" href="/icon.svg" type="image/svg+xml" />
 <title>BhashaBridge AI — Any Language to Speak AI</title>
 <style>
   :root {
     --bg: #050814;
-    --card: rgba(15, 23, 42, 0.9);
-    --card-2: rgba(24, 34, 61, 0.92);
-    --border: rgba(129, 140, 248, 0.22);
+    --card: rgba(15, 23, 42, 0.92);
+    --card-2: rgba(24, 34, 61, 0.95);
+    --border: rgba(129, 140, 248, 0.24);
     --text: #f8fafc;
     --muted: #94a3b8;
     --primary: #6366f1;
-    --cyan: #06b6d4;
     --green: #10b981;
-    --wa: #22c55e;
     --red: #ef4444;
     --amber: #f59e0b;
   }
@@ -571,8 +692,8 @@ const HTML_PAGE = `<!DOCTYPE html>
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif;
     background:
-      radial-gradient(circle at 15% 10%, rgba(99, 102, 241, 0.28) 0%, transparent 42%),
-      radial-gradient(circle at 85% 20%, rgba(6, 182, 212, 0.22) 0%, transparent 40%),
+      radial-gradient(circle at 15% 10%, rgba(99,102,241,0.3) 0%, transparent 45%),
+      radial-gradient(circle at 85% 20%, rgba(6,182,212,0.22) 0%, transparent 42%),
       linear-gradient(180deg, #070b19 0%, #03050d 100%);
     color: var(--text);
     min-height: 100vh;
@@ -580,32 +701,33 @@ const HTML_PAGE = `<!DOCTYPE html>
     justify-content: center;
   }
 
-  /* MASS INTRO SPLASH SCREEN */
+  /* SPLASH SCREEN */
   .splash {
     position: fixed; inset: 0; z-index: 9999;
-    background: radial-gradient(circle at center, #1e1b4b 0%, #050814 70%);
+    background: radial-gradient(circle at center, #1e1b4b 0%, #050814 72%);
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 14px; text-align: center; padding: 24px;
+    gap: 12px; text-align: center; padding: 24px;
     transition: opacity 0.55s ease, visibility 0.55s ease;
   }
   .splash.fade-out { opacity: 0; visibility: hidden; pointer-events: none; }
   .splash-logo {
-    width: 96px; height: 96px; border-radius: 28px;
-    box-shadow: 0 0 45px rgba(99,102,241,0.65), 0 0 80px rgba(6,182,212,0.35);
-    animation: popIn 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+    width: 102px; height: 102px; border-radius: 28px;
+    box-shadow: 0 0 50px rgba(99,102,241,0.7), 0 0 85px rgba(6,182,212,0.35);
+    animation: popIn 0.75s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .splash-title {
-    font-size: 1.95rem; font-weight: 900; letter-spacing: -0.5px;
+    font-size: 2rem; font-weight: 900; letter-spacing: -0.4px;
     background: linear-gradient(90deg, #fff, #a5b4fc, #67e8f9);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   }
-  .splash-sub { font-size: 0.92rem; color: #cbd5e1; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; }
+  .splash-sub { font-size: 0.9rem; color: #cbd5e1; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; }
   .splash-founder {
-    margin-top: 8px; padding: 7px 18px; border-radius: 999px;
-    background: rgba(99,102,241,0.18); border: 1px solid rgba(129,140,248,0.45);
-    font-size: 0.82rem; font-weight: 800; color: #e0e7ff; letter-spacing: 0.8px;
+    margin-top: 8px; padding: 8px 20px; border-radius: 999px;
+    background: linear-gradient(135deg, rgba(99,102,241,0.28), rgba(6,182,212,0.22));
+    border: 1px solid rgba(165,180,252,0.5);
+    font-size: 0.85rem; font-weight: 900; color: #fef08a; letter-spacing: 1px;
   }
-  @keyframes popIn { 0% { transform: scale(0.7); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+  @keyframes popIn { 0% { transform: scale(0.65); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
 
   .phone-shell {
     width: 100%; max-width: 520px; min-height: 100vh;
@@ -615,75 +737,61 @@ const HTML_PAGE = `<!DOCTYPE html>
     display: flex; align-items: center; justify-content: space-between;
     padding: 10px 12px; border-radius: 18px;
     background: var(--card); border: 1px solid var(--border);
-    backdrop-filter: blur(12px);
   }
   .brand { display: flex; align-items: center; gap: 11px; }
-  .app-icon {
-    width: 44px; height: 44px; border-radius: 13px; overflow: hidden; flex-shrink: 0;
-    box-shadow: 0 6px 20px rgba(99, 102, 241, 0.45);
-  }
-  .brand h1 { font-size: 1.08rem; font-weight: 900; letter-spacing: -0.2px; }
-  .brand p { font-size: 0.7rem; color: #67e8f9; font-weight: 600; }
+  .app-icon { width: 44px; height: 44px; border-radius: 13px; overflow: hidden; flex-shrink: 0; box-shadow: 0 6px 20px rgba(99,102,241,0.45); }
+  .brand h1 { font-size: 1.08rem; font-weight: 900; }
+  .brand p { font-size: 0.7rem; color: #67e8f9; font-weight: 700; }
   .founder-tag {
-    font-size: 0.66rem; padding: 4px 9px; border-radius: 999px;
-    background: linear-gradient(135deg, rgba(99,102,241,0.25), rgba(6,182,212,0.22));
-    border: 1px solid rgba(129,140,248,0.4); color: #e0e7ff; font-weight: 800;
+    font-size: 0.66rem; padding: 4px 10px; border-radius: 999px;
+    background: linear-gradient(135deg, rgba(99,102,241,0.28), rgba(6,182,212,0.22));
+    border: 1px solid rgba(129,140,248,0.45); color: #fef08a; font-weight: 800;
   }
   .install-btn {
-    border: 1px solid rgba(99,102,241,0.5); background: rgba(99,102,241,0.18);
+    border: 1px solid rgba(99,102,241,0.5); background: rgba(99,102,241,0.2);
     color: #c7d2fe; font-size: 0.72rem; font-weight: 700;
     padding: 6px 10px; border-radius: 999px; cursor: pointer;
   }
   .hidden { display: none !important; }
 
-  .hero { text-align: center; padding: 14px 10px 4px; }
+  .hero { text-align: center; padding: 14px 8px 4px; }
   .hero-pill {
     display: inline-block; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.9px;
     text-transform: uppercase; padding: 5px 12px; border-radius: 999px;
-    background: rgba(6,182,212,0.15); border: 1px solid rgba(6,182,212,0.35);
+    background: rgba(6,182,212,0.16); border: 1px solid rgba(6,182,212,0.38);
     color: #67e8f9; margin-bottom: 10px;
   }
   .hero h2 {
-    font-size: 1.58rem; font-weight: 900; line-height: 1.22;
-    background: linear-gradient(90deg, #ffffff, #c7d2fe);
+    font-size: 1.56rem; font-weight: 900; line-height: 1.22;
+    background: linear-gradient(90deg, #fff, #c7d2fe);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   }
   .hero p { font-size: 0.84rem; color: var(--muted); margin-top: 8px; line-height: 1.45; }
 
   .role-grid { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; }
   .role-card {
-    position: relative; overflow: hidden;
     background: linear-gradient(145deg, var(--card), var(--card-2));
     border: 1px solid var(--border); border-radius: 22px;
     padding: 20px; display: flex; align-items: center; gap: 16px;
     cursor: pointer; text-align: left; color: var(--text);
-    transition: transform 0.12s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    transition: transform 0.12s ease, border-color 0.2s ease;
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
   }
   .role-card:active { transform: scale(0.98); }
-  .role-card.sender:hover { border-color: #6366f1; box-shadow: 0 12px 32px rgba(99,102,241,0.28); }
-  .role-card.receiver:hover { border-color: #10b981; box-shadow: 0 12px 32px rgba(16,185,129,0.28); }
-  .role-badge {
-    width: 58px; height: 58px; border-radius: 18px; flex-shrink: 0;
-    display: grid; place-items: center; font-size: 27px;
-  }
-  .sender .role-badge { background: linear-gradient(135deg, #6366f1, #3b82f6); box-shadow: 0 6px 18px rgba(99,102,241,0.45); }
-  .receiver .role-badge { background: linear-gradient(135deg, #10b981, #06b6d4); box-shadow: 0 6px 18px rgba(16,185,129,0.45); }
-  .role-card h3 { font-size: 1.15rem; font-weight: 900; letter-spacing: 0.3px; }
+  .role-badge { width: 58px; height: 58px; border-radius: 18px; flex-shrink: 0; display: grid; place-items: center; font-size: 27px; }
+  .sender .role-badge { background: linear-gradient(135deg, #6366f1, #3b82f6); }
+  .receiver .role-badge { background: linear-gradient(135deg, #10b981, #06b6d4); }
+  .role-card h3 { font-size: 1.15rem; font-weight: 900; }
   .role-card p { font-size: 0.8rem; color: var(--muted); margin-top: 4px; line-height: 1.38; }
   .arrow { margin-left: auto; font-size: 1.4rem; color: #a5b4fc; }
 
   .panel {
     background: var(--card); border: 1px solid var(--border);
-    border-radius: 22px; padding: 18px; display: flex; flex-direction: column;
-    gap: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(12px);
+    border-radius: 22px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   }
   .panel-head { display: flex; align-items: center; gap: 10px; }
-  .back-btn {
-    width: 36px; height: 36px; border-radius: 11px; border: 1px solid var(--border);
-    background: var(--card-2); color: var(--text); font-size: 1.05rem; cursor: pointer;
-  }
+  .back-btn { width: 36px; height: 36px; border-radius: 11px; border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 1.05rem; cursor: pointer; }
   .panel-head h2 { font-size: 1.15rem; font-weight: 800; }
   label { display: block; font-size: 0.76rem; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
   input, select {
@@ -693,14 +801,8 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
   input:focus, select:focus { border-color: var(--primary); }
 
-  .link-box {
-    background: #091022; border: 1px dashed rgba(99,102,241,0.6);
-    border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
-  }
-  .code-big {
-    font-size: 1.3rem; font-weight: 900; letter-spacing: 1.5px; color: #a5b4fc;
-    text-align: center; word-break: break-all;
-  }
+  .link-box { background: #091022; border: 1px dashed rgba(99,102,241,0.6); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .code-big { font-size: 1.32rem; font-weight: 900; letter-spacing: 1.5px; color: #a5b4fc; text-align: center; word-break: break-all; }
   .link-preview { font-size: 0.73rem; color: var(--muted); word-break: break-all; text-align: center; }
 
   .btn {
@@ -710,9 +812,9 @@ const HTML_PAGE = `<!DOCTYPE html>
     color: white; transition: transform 0.1s ease;
   }
   .btn:active { transform: scale(0.98); }
-  .btn-primary { background: linear-gradient(135deg, #6366f1, #4f46e5); box-shadow: 0 6px 18px rgba(99,102,241,0.4); }
+  .btn-primary { background: linear-gradient(135deg, #6366f1, #4f46e5); }
   .btn-green { background: linear-gradient(135deg, #10b981, #059669); }
-  .btn-wa { background: linear-gradient(135deg, #22c55e, #16a34a); box-shadow: 0 6px 18px rgba(34,197,94,0.35); }
+  .btn-wa { background: linear-gradient(135deg, #22c55e, #16a34a); }
   .btn-dark { background: var(--card-2); border: 1px solid var(--border); color: var(--text); }
   .btn-red { background: linear-gradient(135deg, #ef4444, #dc2626); }
   .btn-row { display: flex; gap: 10px; }
@@ -730,27 +832,15 @@ const HTML_PAGE = `<!DOCTYPE html>
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(16,185,129,0.7); } 70% { box-shadow: 0 0 0 9px rgba(16,185,129,0); } 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); } }
 
   .roster { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip {
-    font-size: 0.72rem; padding: 5px 9px; border-radius: 999px;
-    background: var(--card-2); border: 1px solid var(--border); color: #e2e8f0;
-  }
+  .chip { font-size: 0.72rem; padding: 5px 9px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--border); color: #e2e8f0; }
   .chip.me { border-color: rgba(99,102,241,0.55); color: #c7d2fe; }
 
-  .feed {
-    height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px;
-    padding: 10px; border-radius: 14px; background: #070b18; border: 1px solid rgba(148,163,184,0.12);
-  }
-  .msg {
-    max-width: 88%; padding: 9px 12px; border-radius: 14px;
-    display: flex; flex-direction: column; gap: 4px; font-size: 0.94rem; line-height: 1.4;
-  }
+  .feed { height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; padding: 10px; border-radius: 14px; background: #070b18; border: 1px solid rgba(148,163,184,0.12); }
+  .msg { max-width: 88%; padding: 9px 12px; border-radius: 14px; display: flex; flex-direction: column; gap: 4px; font-size: 0.94rem; line-height: 1.4; }
   .msg.in { align-self: flex-start; background: #1e293b; border-bottom-left-radius: 4px; }
   .msg.out { align-self: flex-end; background: #312e81; border-bottom-right-radius: 4px; }
   .meta { font-size: 0.69rem; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  .badge {
-    font-size: 0.65rem; padding: 2px 6px; border-radius: 999px;
-    background: rgba(6,182,212,0.16); color: #67e8f9; border: 1px solid rgba(6,182,212,0.35); font-weight: 700;
-  }
+  .badge { font-size: 0.65rem; padding: 2px 6px; border-radius: 999px; background: rgba(6,182,212,0.16); color: #67e8f9; border: 1px solid rgba(6,182,212,0.35); font-weight: 700; }
   .orig { font-size: 0.77rem; color: #cbd5e1; opacity: 0.82; border-top: 1px dashed rgba(148,163,184,0.24); padding-top: 3px; }
   .interim { font-size: 0.8rem; color: #93c5fd; min-height: 18px; font-style: italic; padding: 0 4px; }
 
@@ -760,27 +850,21 @@ const HTML_PAGE = `<!DOCTYPE html>
     background: linear-gradient(135deg, #6366f1, #06b6d4);
     box-shadow: 0 8px 24px rgba(99,102,241,0.45);
   }
-  .mic-fab.on { background: linear-gradient(135deg, #ef4444, #dc2626); box-shadow: 0 8px 24px rgba(239,68,68,0.4); }
+  .mic-fab.on { background: linear-gradient(135deg, #ef4444, #dc2626); }
   .lang-mini { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .lang-mini select { padding: 9px 10px; font-size: 0.82rem; }
   .chk-row { display: flex; justify-content: space-between; font-size: 0.76rem; color: #cbd5e1; gap: 8px; flex-wrap: wrap; }
   .chk-row label { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-weight: 500; cursor: pointer; }
   .chk-row input { width: 15px; height: 15px; }
 
-  .footer {
-    margin-top: auto; text-align: center; padding: 12px 8px 4px;
-    font-size: 0.76rem; color: var(--muted);
-  }
-  .footer b {
-    color: #e0e7ff; font-weight: 900; letter-spacing: 0.6px;
-  }
+  .footer { margin-top: auto; text-align: center; padding: 10px 8px 4px; font-size: 0.76rem; color: var(--muted); }
+  .footer b { color: #fef08a; font-weight: 900; letter-spacing: 0.6px; }
 </style>
 </head>
 <body>
 
-<!-- MASS SPLASH INTRO -->
 <div id="splashScreen" class="splash">
-  <img src="/icon.svg" alt="BhashaBridge AI Logo" class="splash-logo" />
+  <img src="/icon.svg" alt="Kalidas Logo" class="splash-logo" />
   <div class="splash-title">BhashaBridge AI</div>
   <div class="splash-sub">Any Language to Speak AI</div>
   <div class="splash-founder">FOUNDER: KALIDAS</div>
@@ -801,12 +885,12 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- 1) HOME SCREEN: SENDER / RECEIVER -->
+  <!-- PAGE 1: HOME -->
   <div id="homeScreen">
     <div class="hero">
       <span class="hero-pill">🌐 Any Language to Speak AI</span>
       <h2>Speak Your Language.<br/>Hear Theirs Live.</h2>
-      <p>Tamil ⇄ Hindi ⇄ English ⇄ Any Language.<br/>Unlimited 2+ Hr Live AI Voice Bridge.</p>
+      <p>Tamil ⇄ Tanglish ⇄ Hindi ⇄ English ⇄ Any Language.<br/>Unlimited 2+ Hr Live AI Voice Bridge.</p>
     </div>
 
     <div class="role-grid">
@@ -830,7 +914,7 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- 2) SENDER SCREEN -->
+  <!-- PAGE 2: SENDER -->
   <div id="senderScreen" class="panel hidden">
     <div class="panel-head">
       <button class="back-btn" onclick="goHome()">←</button>
@@ -843,13 +927,13 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
 
     <div>
-      <label>Select Your Language (Speak &amp; Hear)</label>
+      <label>My Language (Speak &amp; Hear)</label>
       <select id="senderLang"></select>
     </div>
 
     <div>
-      <label>Custom Call Code (Enter ANY digits / length you want!)</label>
-      <input id="senderCustomCode" type="text" placeholder="e.g. 9876543210 or KALIDAS-01" oninput="onCustomCodeInput()" />
+      <label>Call Code (Enter ANY digits / length you want!)</label>
+      <input id="senderCustomCode" type="text" placeholder="e.g. 9876543210" oninput="onCustomCodeInput()" />
     </div>
 
     <div class="link-box">
@@ -866,7 +950,7 @@ const HTML_PAGE = `<!DOCTYPE html>
     <button class="btn btn-dark" style="padding:9px; font-size:0.8rem;" onclick="regenerateRoom()">🔄 Generate New 8-Digit Code</button>
   </div>
 
-  <!-- 3) RECEIVER SCREEN -->
+  <!-- PAGE 3: RECEIVER -->
   <div id="receiverScreen" class="panel hidden">
     <div class="panel-head">
       <button class="back-btn" onclick="goHome()">←</button>
@@ -884,14 +968,14 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
 
     <div>
-      <label>Select Your Language (Speak &amp; Hear)</label>
+      <label>My Language (Speak &amp; Hear)</label>
       <select id="receiverLang"></select>
     </div>
 
-    <button class="btn btn-green" onclick="startAsReceiver()">🔗 Join Call &amp; Translate Live</button>
+    <button class="btn btn-green" onclick="startAsReceiver()">🔗 Join Live Call</button>
   </div>
 
-  <!-- 4) ACTIVE LIVE CALL SCREEN -->
+  <!-- PAGE 4: ACTIVE LIVE CALL -->
   <div id="callScreen" class="panel hidden">
     <div class="call-top">
       <div class="status-line">
@@ -932,7 +1016,7 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
 
     <form class="btn-row" onsubmit="sendTyped(event)">
-      <input id="typeInput" type="text" placeholder="Type in ANY language to test..." />
+      <input id="typeInput" type="text" placeholder="Type in Tamil, Tanglish, Hindi, English..." />
       <button class="btn btn-green" style="width:auto; padding:0 18px;" type="submit">Send</button>
     </form>
   </div>
@@ -947,6 +1031,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script>
   const LANGS = [
     ["ta", "ta-IN", "Tamil (தமிழ்)"],
+    ["tanglish", "tanglish", "Tanglish (Tamil in English)"],
     ["hi", "hi-IN", "Hindi (हिन्दी)"],
     ["en", "en-IN", "English (India)"],
     ["te", "te-IN", "Telugu (తెలుగు)"],
@@ -999,9 +1084,7 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   let deferredPrompt = null;
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  }
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     deferredPrompt = e;
@@ -1014,6 +1097,11 @@ const HTML_PAGE = `<!DOCTYPE html>
     deferredPrompt = null;
     document.getElementById("installBtn").classList.add("hidden");
   }
+
+  setTimeout(() => {
+    const sp = document.getElementById("splashScreen");
+    if (sp) sp.classList.add("fade-out");
+  }, 1600);
 
   let state = {
     roomId: "",
@@ -1068,20 +1156,13 @@ const HTML_PAGE = `<!DOCTYPE html>
     } catch {}
   }
 
-  setTimeout(() => {
-    const sp = document.getElementById("splashScreen");
-    if (sp) sp.classList.add("fade-out");
-  }, 1500);
-
   function showOnly(id) {
     for (const s of ["homeScreen", "senderScreen", "receiverScreen", "callScreen"]) {
       document.getElementById(s).classList.toggle("hidden", s !== id);
     }
   }
 
-  function goHome() {
-    showOnly("homeScreen");
-  }
+  function goHome() { showOnly("homeScreen"); }
 
   function regenerateRoom() {
     state.roomId = String(Math.floor(10000000 + Math.random() * 90000000));
@@ -1102,23 +1183,19 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   function openSender() {
-    if (!document.getElementById("senderName").value) {
-      document.getElementById("senderName").value = "Kalidas";
-    }
+    if (!document.getElementById("senderName").value) document.getElementById("senderName").value = "Kalidas";
     regenerateRoom();
     showOnly("senderScreen");
   }
 
   function openReceiver() {
-    if (!document.getElementById("receiverName").value) {
-      document.getElementById("receiverName").value = "Receiver";
-    }
+    if (!document.getElementById("receiverName").value) document.getElementById("receiverName").value = "Receiver";
     showOnly("receiverScreen");
   }
 
   function shareWhatsApp() {
     const url = getShareUrl();
-    const text = "Join my Live AI Translated Call on BhashaBridge!\\nRoom Code: " + state.roomId + "\\nOpen link: " + url;
+    const text = "Join my Live AI Translated Call on BhashaBridge AI!\\nRoom Code: " + state.roomId + "\\nOpen link: " + url;
     window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank");
   }
 
@@ -1132,7 +1209,7 @@ const HTML_PAGE = `<!DOCTYPE html>
   function copySenderLink() {
     const url = getShareUrl();
     navigator.clipboard?.writeText(url).then(
-      () => alert("Direct Call URL copied! Open in any phone/Windows browser:\\n" + url),
+      () => alert("Direct Call URL copied!\\n" + url),
       () => prompt("Copy this URL:", url)
     );
   }
@@ -1153,24 +1230,19 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   function startAsSender() {
-    const name = document.getElementById("senderName").value.trim() || "Sender";
+    const name = document.getElementById("senderName").value.trim() || "Kalidas";
     const lang = document.getElementById("senderLang").value;
     joinRoom({ roomId: state.roomId, name, role: "sender", targetLang: lang });
   }
 
   function startAsReceiver() {
-    const raw = document.getElementById("receiverInput").value;
-    const roomId = extractRoomCode(raw);
-    if (!roomId) {
-      alert("Please paste the WhatsApp link or Room Code!");
-      return;
-    }
+    const roomId = extractRoomCode(document.getElementById("receiverInput").value);
+    if (!roomId) { alert("Please paste the WhatsApp link or Call Code!"); return; }
     const name = document.getElementById("receiverName").value.trim() || "Receiver";
     const lang = document.getElementById("receiverLang").value;
     joinRoom({ roomId, name, role: "receiver", targetLang: lang });
   }
 
-  // Auto-open Receiver screen if user opened a direct room URL (?room=XXXX or /XXXX)
   const urlParams = new URLSearchParams(location.search);
   const pathSeg = location.pathname.replace(/^\/+|\/+$/g, "").split("/").pop();
   const invitedRoom = urlParams.get("room") || (pathSeg && pathSeg !== "index.html" ? pathSeg : "");
@@ -1181,8 +1253,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 
   function setAiState(text, mode = "idle") {
     document.getElementById("aiStatus").textContent = text;
-    document.getElementById("aiPulse").className =
-      "pulse" + (mode === "idle" ? " idle" : mode === "speaking" ? " speaking" : "");
+    document.getElementById("aiPulse").className = "pulse" + (mode === "idle" ? " idle" : mode === "speaking" ? " speaking" : "");
   }
 
   function joinRoom({ roomId, name, role, targetLang }) {
@@ -1213,7 +1284,7 @@ const HTML_PAGE = `<!DOCTYPE html>
       requestWakeLock();
       setAiState("Connected • Tap Mic", "idle");
       renderRoster(d.participants);
-      addNote("Connected to " + roomId + ". Tap mic and speak in your language!");
+      addNote("Connected to " + roomId + ". Tap mic or type below!");
     });
 
     es.addEventListener("participants", (e) => {
@@ -1226,11 +1297,13 @@ const HTML_PAGE = `<!DOCTYPE html>
     es.addEventListener("message", (e) => {
       const msg = JSON.parse(e.data);
       renderMessage(msg);
+      const voiceText = msg.ttsText || msg.translatedText;
+      const voiceLang = msg.ttsLang || msg.targetLang;
       if (msg.role === "incoming" && document.getElementById("autoSpeakChk").checked) {
-        enqueueTTS(msg.translatedText, msg.targetLang);
+        enqueueTTS(voiceText, voiceLang);
       }
       if (msg.role === "outgoing" && msg.translatedText && document.getElementById("autoSpeakChk").checked) {
-        enqueueTTS(msg.translatedText, msg.targetLang);
+        enqueueTTS(voiceText, voiceLang);
       }
     });
 
@@ -1318,7 +1391,7 @@ const HTML_PAGE = `<!DOCTYPE html>
       replay.type = "button";
       replay.style.cssText = "align-self:flex-start; margin-top:4px; border:1px solid rgba(99,102,241,0.45); background:rgba(99,102,241,0.18); color:#c7d2fe; border-radius:999px; padding:3px 10px; font-size:0.72rem; cursor:pointer;";
       replay.textContent = "🔊 Play Voice";
-      replay.onclick = () => { unlockAudio(); enqueueTTS(msg.translatedText, msg.targetLang); };
+      replay.onclick = () => { unlockAudio(); enqueueTTS(msg.ttsText || msg.translatedText, msg.ttsLang || msg.targetLang); };
       div.appendChild(replay);
     }
 
@@ -1348,7 +1421,13 @@ const HTML_PAGE = `<!DOCTYPE html>
       await fetch("/api/speak", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roomId: state.roomId, clientId: state.clientId, name: state.name, text: clean }),
+        body: JSON.stringify({
+          roomId: state.roomId,
+          clientId: state.clientId,
+          name: state.name,
+          speakLang: state.speakLang,
+          text: clean,
+        }),
       });
     } catch {
       addNote("Network error sending message.");
@@ -1372,11 +1451,11 @@ const HTML_PAGE = `<!DOCTYPE html>
   function startMic() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      alert("Please open in Google Chrome or Edge for live voice recognition.");
+      alert("Speech Recognition requires Google Chrome/Edge (or type below).");
       return;
     }
     const rec = new SR();
-    rec.lang = state.speakLang;
+    rec.lang = state.speakLang === "tanglish" ? "en-IN" : state.speakLang;
     rec.continuous = true;
     rec.interimResults = true;
 
@@ -1405,7 +1484,7 @@ const HTML_PAGE = `<!DOCTYPE html>
         addNote("Mic permission denied. Please allow microphone.");
         stopMic();
       } else if (e.error === "aborted" || e.error === "audio-capture") {
-        addNote("Mic stopped (" + e.error + "). Note: On one PC, only 1 browser tab can hold the mic at a time — use 2 devices or type in the 2nd tab.");
+        addNote("Mic conflict (" + e.error + "): On one PC, only 1 tab can hold the mic — type in the 2nd tab or use 2 phones.");
       }
     };
 
@@ -1483,7 +1562,6 @@ const HTML_PAGE = `<!DOCTYPE html>
     });
   }
 
-  // Optional direct raw voice via WebRTC
   async function sendSignal(signal) {
     await fetch("/api/signal", {
       method: "POST",
@@ -1554,11 +1632,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("====================================================");
-  console.log("  BHASHABRIDGE AI APP IS RUNNING!");
+  console.log("  BHASHABRIDGE AI — ANY LANGUAGE TO SPEAK AI");
+  console.log("  FOUNDER: KALIDAS");
   console.log("====================================================");
   console.log(`  Local:   http://localhost:${PORT}`);
   for (const ip of getLocalIPs()) console.log(`  Network: http://${ip}:${PORT}`);
-  console.log("  Sender / Receiver • WhatsApp Share • Installable PWA");
   console.log("====================================================");
   console.log("");
 });
