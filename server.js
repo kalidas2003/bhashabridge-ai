@@ -466,6 +466,44 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, rooms: rooms.size, founder: "Kalidas" });
   }
 
+  // Check if a room code already has an active Sender
+  if (req.method === "GET" && pathname === "/api/check-room") {
+    const roomId = (parsed.searchParams.get("room") || "").trim().toUpperCase().slice(0, 64);
+    const room = rooms.get(roomId);
+    const senderActive = room ? Array.from(room.values()).some((c) => c.role === "sender") : false;
+    return sendJson(res, 200, { ok: true, roomId, senderActive, count: room ? room.size : 0 });
+  }
+
+  // Sender can kick / hang up any Receiver
+  if (req.method === "POST" && pathname === "/api/kick") {
+    try {
+      const body = await readJsonBody(req);
+      const roomId = String(body.roomId || "").trim().toUpperCase();
+      const senderId = String(body.senderId || "").trim();
+      const targetId = String(body.targetId || "").trim();
+      const room = rooms.get(roomId);
+      if (!room) return sendJson(res, 404, { ok: false, error: "Room not found" });
+      const requester = room.get(senderId);
+      if (!requester || requester.role !== "sender") {
+        return sendJson(res, 403, { ok: false, error: "Only the Sender can remove participants" });
+      }
+      const target = room.get(targetId);
+      if (target) {
+        sendSSE(target.res, "kicked", { reason: "Sender removed you from the call." });
+        try { target.res.end(); } catch {}
+        room.delete(targetId);
+        broadcastRoom(roomId, "participants", {
+          participants: getParticipants(roomId),
+          left: { id: targetId, name: target.name + " (Removed)" },
+        });
+        cleanupRoom(roomId);
+      }
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
   // Real-time SSE room stream
   if (req.method === "GET" && pathname === "/api/events") {
     const roomId = (parsed.searchParams.get("room") || "1234").trim().toUpperCase().slice(0, 64);
@@ -484,6 +522,13 @@ const server = http.createServer(async (req, res) => {
     });
 
     const room = getRoom(roomId);
+    if (role === "sender") {
+      const existingSender = Array.from(room.values()).find((c) => c.role === "sender" && c.id !== clientId);
+      if (existingSender) {
+        sendSSE(res, "error_msg", { error: "This Call Code is already active with another Sender! Please use a different code." });
+        return res.end();
+      }
+    }
     room.set(clientId, { id: clientId, name, role, targetLang, res });
 
     sendSSE(res, "joined", {
@@ -979,6 +1024,14 @@ const HTML_PAGE = `<!DOCTYPE html>
     </div>
 
     <div>
+      <label>Display Mode</label>
+      <select id="senderMode">
+        <option value="voice_text" selected>🔊+💬 Voice + Text (Recommended)</option>
+        <option value="voice_only">🔊 Voice Only</option>
+      </select>
+    </div>
+
+    <div>
       <label>Call Code (Enter ANY digits / length you want!)</label>
       <input id="senderCustomCode" type="text" placeholder="e.g. 9876543210" oninput="onCustomCodeInput()" />
     </div>
@@ -1017,6 +1070,14 @@ const HTML_PAGE = `<!DOCTYPE html>
     <div>
       <label>My Language (Speak &amp; Hear)</label>
       <select id="receiverLang"></select>
+    </div>
+
+    <div>
+      <label>Display Mode</label>
+      <select id="receiverMode">
+        <option value="voice_text" selected>🔊+💬 Voice + Text (Recommended)</option>
+        <option value="voice_only">🔊 Voice Only</option>
+      </select>
     </div>
 
     <button class="btn btn-green" onclick="startAsReceiver()">🔗 Join Live Call</button>
@@ -1059,7 +1120,11 @@ const HTML_PAGE = `<!DOCTYPE html>
     <div class="chk-row">
       <label><input type="checkbox" id="autoSpeakChk" checked /> AI Auto-Voice</label>
       <label><input type="checkbox" id="pauseMicOnSpeak" checked /> Pause Mic While Speaking</label>
-      <label style="color:#fcd34d;" onclick="toggleRawAudio()">🔊 <span id="rawLbl">Raw Voice: OFF</span></label>
+      <label style="color:#a5b4fc;" onclick="toggleDisplayMode()">👁 <span id="modeLbl">Mode: Voice + Text</span></label>
+    </div>
+    <div class="btn-row">
+      <button id="recBtn" type="button" class="btn btn-dark" style="padding:9px; font-size:0.8rem;" onclick="toggleRecording()">⏺ Record Audio</button>
+      <button type="button" class="btn btn-dark" style="padding:9px; font-size:0.8rem;" onclick="downloadTranscript()">📄 Save Transcript</button>
     </div>
 
     <form class="btn-row" onsubmit="sendTyped(event)">
@@ -1171,6 +1236,11 @@ const HTML_PAGE = `<!DOCTYPE html>
     localStream: null,
     wakeLock: null,
     audioUnlocked: false,
+    displayMode: "voice_text",
+    mediaRecorder: null,
+    recChunks: [],
+    recording: false,
+    transcriptLog: [],
   };
 
   function unlockAudio() {
@@ -1279,9 +1349,19 @@ const HTML_PAGE = `<!DOCTYPE html>
     return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 64);
   }
 
-  function startAsSender() {
+  async function startAsSender() {
     const name = document.getElementById("senderName").value.trim() || "Kalidas";
     const lang = document.getElementById("senderLang").value;
+    const mode = document.getElementById("senderMode").value;
+    try {
+      const chk = await fetch("/api/check-room?room=" + encodeURIComponent(state.roomId)).then((r) => r.json());
+      if (chk && chk.senderActive) {
+        alert("Call Code " + state.roomId + " is already in use by another Sender! Generating a new code...");
+        regenerateRoom();
+        return;
+      }
+    } catch {}
+    state.displayMode = mode;
     joinRoom({ roomId: state.roomId, name, role: "sender", targetLang: lang });
   }
 
@@ -1290,6 +1370,7 @@ const HTML_PAGE = `<!DOCTYPE html>
     if (!roomId) { alert("Please paste the WhatsApp link or Call Code!"); return; }
     const name = document.getElementById("receiverName").value.trim() || "Receiver";
     const lang = document.getElementById("receiverLang").value;
+    state.displayMode = document.getElementById("receiverMode").value;
     joinRoom({ roomId, name, role: "receiver", targetLang: lang });
   }
 
@@ -1318,6 +1399,8 @@ const HTML_PAGE = `<!DOCTYPE html>
     document.getElementById("liveSpeakLang").value = state.speakLang;
     document.getElementById("liveTargetLang").value = state.targetLang;
     document.getElementById("roomBadge").textContent = roomId;
+    document.getElementById("modeLbl").textContent = state.displayMode === "voice_only" ? "Mode: Voice Only" : "Mode: Voice + Text";
+    state.transcriptLog = [];
 
     const es = new EventSource(
       "/api/events?room=" + encodeURIComponent(roomId) +
@@ -1398,8 +1481,83 @@ const HTML_PAGE = `<!DOCTYPE html>
       }
     });
 
+    es.addEventListener("error_msg", (e) => {
+      const d = JSON.parse(e.data);
+      alert(d.error || "Cannot join room.");
+      leaveCall();
+    });
+
+    es.addEventListener("kicked", (e) => {
+      const d = JSON.parse(e.data);
+      alert(d.reason || "You were removed from the call by the Sender.");
+      leaveCall();
+    });
+
     es.addEventListener("signal", (e) => handleWebRTCSignal(JSON.parse(e.data)));
     es.onerror = () => setAiState("Reconnecting...", "idle");
+  }
+
+  function toggleDisplayMode() {
+    state.displayMode = state.displayMode === "voice_only" ? "voice_text" : "voice_only";
+    document.getElementById("modeLbl").textContent = state.displayMode === "voice_only" ? "Mode: Voice Only" : "Mode: Voice + Text";
+    addNote(state.displayMode === "voice_only" ? "Switched to Voice-Only mode (AI speaks without text clutter)." : "Switched to Voice + Text mode.");
+  }
+
+  async function kickParticipant(targetId, targetName) {
+    if (!confirm("Hang up / remove " + targetName + " from this call?")) return;
+    await fetch("/api/kick", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: state.roomId, senderId: state.clientId, targetId }),
+    });
+  }
+
+  async function toggleRecording() {
+    const btn = document.getElementById("recBtn");
+    if (state.recording && state.mediaRecorder) {
+      state.mediaRecorder.stop();
+      state.recording = false;
+      btn.textContent = "⏺ Record Audio";
+      btn.style.background = "";
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.recChunks = [];
+      const mr = new MediaRecorder(stream);
+      mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) state.recChunks.push(ev.data); };
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(state.recChunks, { type: "audio/webm" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "BhashaBridge-" + state.roomId + "-" + Date.now() + ".webm";
+        a.click();
+        addNote("Recording saved!");
+      };
+      mr.start();
+      state.mediaRecorder = mr;
+      state.recording = true;
+      btn.textContent = "⏹ Stop & Save Recording";
+      btn.style.background = "#dc2626";
+      addNote("Recording started...");
+    } catch (e) {
+      alert("Microphone recording permission denied or unavailable: " + e.message);
+    }
+  }
+
+  function downloadTranscript() {
+    if (!state.transcriptLog.length) {
+      alert("No conversation messages yet to save.");
+      return;
+    }
+    const text = "BhashaBridge AI — Call Transcript (Room: " + state.roomId + ")\\nFounded by Kalidas\\n\\n" + state.transcriptLog.join("\\n");
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "BhashaBridge-Transcript-" + state.roomId + ".txt";
+    a.click();
   }
 
   function leaveCall() {
@@ -1419,7 +1577,18 @@ const HTML_PAGE = `<!DOCTYPE html>
     for (const p of list || []) {
       const el = document.createElement("div");
       el.className = "chip" + (p.id === state.clientId ? " me" : "");
-      el.textContent = (p.id === state.clientId ? "You" : p.name) + ": " + p.targetLangName;
+      const lbl = document.createElement("span");
+      lbl.textContent = (p.id === state.clientId ? "You" : p.name) + " (" + p.role + "): " + p.targetLangName;
+      el.appendChild(lbl);
+      if (state.role === "sender" && p.id !== state.clientId) {
+        const kick = document.createElement("button");
+        kick.type = "button";
+        kick.textContent = " ✕";
+        kick.title = "Hang up / Kick " + p.name;
+        kick.style.cssText = "margin-left:6px; border:none; background:#ef4444; color:#fff; border-radius:999px; padding:1px 6px; font-size:0.68rem; font-weight:800; cursor:pointer;";
+        kick.onclick = () => kickParticipant(p.id, p.name);
+        el.appendChild(kick);
+      }
       box.appendChild(el);
     }
     const banner = document.getElementById("waitingBanner");
@@ -1443,13 +1612,22 @@ const HTML_PAGE = `<!DOCTYPE html>
   }
 
   function renderMessage(msg) {
+    const who = msg.role === "incoming" ? msg.senderName : "You";
+    const mainText = msg.role === "incoming" ? msg.translatedText : msg.originalText;
+    state.transcriptLog.push("[" + who + "] " + mainText + (msg.originalText && msg.originalText !== mainText ? " (Orig: " + msg.originalText + ")" : ""));
+
+    if (state.displayMode === "voice_only") {
+      addNote("🔊 " + who + " spoke (" + (msg.detectedLangName || "Auto") + " → AI Voice)");
+      return;
+    }
+
     const feed = document.getElementById("feed");
     const div = document.createElement("div");
     div.className = "msg " + (msg.role === "incoming" ? "in" : "out");
 
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.innerHTML = "<b>" + escapeHtml(msg.role === "incoming" ? msg.senderName : "You") + "</b>";
+    meta.innerHTML = "<b>" + escapeHtml(who) + "</b>";
 
     if (msg.detectedLangName) {
       const b = document.createElement("span");
