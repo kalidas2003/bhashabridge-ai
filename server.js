@@ -701,15 +701,21 @@ const HTML_PAGE = `<!DOCTYPE html>
     justify-content: center;
   }
 
-  /* SPLASH SCREEN */
+  /* SPLASH SCREEN (Auto-hides after 3s via JS + CSS fallback) */
   .splash {
     position: fixed; inset: 0; z-index: 9999;
     background: radial-gradient(circle at center, #1e1b4b 0%, #050814 72%);
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 12px; text-align: center; padding: 24px;
     transition: opacity 0.55s ease, visibility 0.55s ease;
+    animation: splashAutoHide 0.5s ease 3s forwards;
   }
   .splash.fade-out { opacity: 0; visibility: hidden; pointer-events: none; }
+  @keyframes splashAutoHide {
+    0% { opacity: 1; visibility: visible; }
+    99% { opacity: 0; visibility: visible; }
+    100% { opacity: 0; visibility: hidden; pointer-events: none; display: none; }
+  }
   .splash-logo {
     width: 102px; height: 102px; border-radius: 28px;
     box-shadow: 0 0 50px rgba(99,102,241,0.7), 0 0 85px rgba(6,182,212,0.35);
@@ -1098,10 +1104,13 @@ const HTML_PAGE = `<!DOCTYPE html>
     document.getElementById("installBtn").classList.add("hidden");
   }
 
-  setTimeout(() => {
-    const sp = document.getElementById("splashScreen");
-    if (sp) sp.classList.add("fade-out");
-  }, 1600);
+  setTimeout(function () {
+    var sp = document.getElementById("splashScreen");
+    if (sp) {
+      sp.classList.add("fade-out");
+      setTimeout(function () { sp.style.display = "none"; }, 600);
+    }
+  }, 3000);
 
   let state = {
     roomId: "",
