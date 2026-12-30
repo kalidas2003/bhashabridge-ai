@@ -291,30 +291,7 @@ async function translateCore(text, sourceLang, targetLang, includeRoman = false)
     }
   } catch {}
 
-  // 4. FreeTranslate API mirror
-  try {
-    const url =
-      "https://ftapi.pythonanywhere.com/translate?sl=" +
-      encodeURIComponent(guessedSource || "auto") +
-      "&dl=" +
-      encodeURIComponent(targetLang) +
-      "&text=" +
-      encodeURIComponent(cleanText);
-    const resp = await httpsGetBuffer(url);
-    if (resp.status === 200) {
-      const json = JSON.parse(resp.body.toString("utf8"));
-      if (json && json["destination-text"]) {
-        return {
-          translated: String(json["destination-text"]).trim(),
-          roman: "",
-          detectedLang: json["source-language"] || guessedSource,
-          detectedLangName: getLangName(json["source-language"] || guessedSource),
-          engine: "ftapi-free",
-        };
-      }
-    }
-  } catch {}
-
+  // 4. Reject any engine that just echoed original text unchanged (unless same language)
   return {
     translated: cleanText,
     roman: "",
@@ -1369,21 +1346,46 @@ const HTML_PAGE = `<!DOCTYPE html>
 
     es.addEventListener("message", async (e) => {
       const msg = JSON.parse(e.data);
-      // Client-side backup translator if cloud server was rate-limited
-      if (msg.engine === "fallback-original" && msg.originalText && msg.targetLang) {
+      // Client-side translator backup whenever cloud server echoed original text
+      const needsClientTr =
+        msg.originalText &&
+        msg.targetLang &&
+        (msg.engine === "fallback-original" ||
+          (msg.translatedText && msg.translatedText.trim() === msg.originalText.trim()));
+      if (needsClientTr) {
+        const tl = msg.targetLang === "tanglish" ? "ta" : msg.targetLang;
+        let translated = "";
         try {
-          const tl = msg.targetLang === "tanglish" ? "ta" : msg.targetLang;
-          const r = await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + encodeURIComponent(tl) + "&dt=t&q=" + encodeURIComponent(msg.originalText));
+          const r = await fetch(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
+              encodeURIComponent(tl) +
+              "&dt=t&q=" +
+              encodeURIComponent(msg.originalText)
+          );
           if (r.ok) {
             const j = await r.json();
-            const tr = Array.isArray(j[0]) ? j[0].map((p) => p && p[0] ? p[0] : "").join("") : "";
-            if (tr.trim()) {
-              msg.translatedText = tr.trim();
-              msg.ttsText = tr.trim();
-              msg.ttsLang = tl;
-            }
+            translated = Array.isArray(j[0]) ? j[0].map((p) => (p && p[0] ? p[0] : "")).join("").trim() : "";
+            if (typeof j[2] === "string" && j[2]) msg.detectedLangName = j[2].toUpperCase();
           }
         } catch {}
+        if (!translated || translated === msg.originalText.trim()) {
+          try {
+            const sl = /[\u0B80-\u0BFF]/.test(msg.originalText) ? "ta" : /[\u0900-\u097F]/.test(msg.originalText) ? "hi" : "en";
+            if (sl !== tl) {
+              const r2 = await fetch("https://api.mymemory.translated.net/get?q=" + encodeURIComponent(msg.originalText) + "&langpair=" + encodeURIComponent(sl + "|" + tl));
+              if (r2.ok) {
+                const j2 = await r2.json();
+                const t2 = j2 && j2.responseData && j2.responseData.translatedText;
+                if (t2 && t2.trim()) translated = t2.trim();
+              }
+            }
+          } catch {}
+        }
+        if (translated) {
+          msg.translatedText = translated;
+          msg.ttsText = translated;
+          msg.ttsLang = tl;
+        }
       }
       renderMessage(msg);
       const voiceText = msg.ttsText || msg.translatedText;
