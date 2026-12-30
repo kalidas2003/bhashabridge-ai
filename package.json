@@ -1,7 +1,7 @@
 {
   "name": "bhashabridge-ai-call-translator",
-  "version": "1.0.0",
-  "description": "Free unlimited real-time two-way AI call translator with Sender/Receiver WhatsApp share and PWA support.",
+  "version": "2.0.0",
+  "description": "Any Language to Speak AI — Founded by Kalidas. Free unlimited real-time two-way AI call translator with Tanglish support, Sender/Receiver WhatsApp share, and PWA.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
