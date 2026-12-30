@@ -45,8 +45,8 @@ jobs:
       - name: Publish GitHub Release with APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0-apk
-          name: BhashaBridge AI v2.0.0 (Founder Kalidas)
+          tag_name: v2.0.1-apk
+          name: BhashaBridge AI v2.0.1 (3s Splash Fix)
           body: |
             BhashaBridge AI — Any Language to Speak AI (Founded by Kalidas)
             - Custom K-Kalidas Logo Icon
